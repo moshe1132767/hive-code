@@ -56,7 +56,7 @@ The full picture is in [architecture](docs/architecture.md).
 
 Hive Code gives the workers full access, on purpose. They run Claude Code with `bypassPermissions` on your server, with your GitHub login, and can run commands, change files and push code. The installer asks you to confirm this before it starts. Hive Code enforces two limits with hooks: a worker cannot write into the checkouts Hive Code itself runs from, and a pull request cannot merge without an approving review. Anything else a worker does is up to its instructions and your rules.
 
-- Everything runs on your machine, with your Claude subscription. Hive Code sends no telemetry.
+- Everything runs on your machine, with your Claude subscription. Hive Code sends no telemetry. With a code from the website (`--seed`, opt-in), the installer downloads the description you wrote there once, and sends nothing but the code.
 - `hq` listens on `127.0.0.1` only. The app reaches it through the address you choose: Tailscale Funnel, a Cloudflare Tunnel or your own domain.
 - Phones and browsers sign in with a one-time pairing code or a passkey, and every device gets its own token.
 

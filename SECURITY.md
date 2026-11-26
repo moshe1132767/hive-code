@@ -17,7 +17,7 @@ Read this before you report, because some of it is by design:
 - **Workers have full access to the server and to the accounts signed in on it.** They run Claude Code with `bypassPermissions`, and the installer asks you to accept this explicitly. A worker running a command you did not expect is not, on its own, a vulnerability.
 - **`hq` listens on `127.0.0.1` only.** It is reachable from outside only through the address you configured (Tailscale Funnel, Cloudflare Tunnel or your own domain), over HTTPS.
 - **Devices sign in with a short-lived pairing code or a passkey,** and each device gets its own token that you can revoke.
-- **Hive Code has no backend of its own and sends no telemetry.**
+- **Hive Code has no backend of its own and sends no telemetry.** One opt-in exception: when you install with a code from the website (`--seed`), the installer downloads the description you wrote there, once, over HTTPS, and sends nothing but the code.
 
 What we especially want to hear about:
 

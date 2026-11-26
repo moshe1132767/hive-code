@@ -9,6 +9,8 @@
 //                                     `android:apk-key-hash:` origins in cfg.auth.origins.
 // The app finds hq itself at `<origin>/hq`, the same layout the web build uses (deploy/caddy).
 import type { IncomingMessage } from 'node:http';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 
 /** The APK's package by default (packages/app/android/app/build.gradle.kts). A build with its own applicationId is named by
  *  `appPackage` in hq.config.json. */
@@ -52,21 +54,27 @@ function publicOrigin(req: IncomingMessage, appUrl: string | null): string | nul
   return `${proto}://${host}`;
 }
 
-/** GET /pair: the HTML page, and its status. */
-export function pairPage(req: IncomingMessage, url: URL, appUrl: string | null, pkg = APP_PACKAGE): { status: number; html: string } {
+/** The Android app this server serves itself at /agent-company.apk (Caddy, from the engine release's apk/). */
+export function apkAvailable(appReleaseDir: string | null): boolean {
+  if (!appReleaseDir) return false;
+  try { return existsSync(join(appReleaseDir, 'agent-company.apk')); } catch { return false; }
+}
+
+/** GET /pair: the HTML page, and its status. `apk`: the server has the app to download, for a phone without it. */
+export function pairPage(req: IncomingMessage, url: URL, appUrl: string | null, pkg = APP_PACKAGE, apk = false): { status: number; html: string } {
   const raw = (url.searchParams.get('code') ?? '').trim();
   const code = CODE.test(raw) ? raw.toUpperCase() : null;
   const origin = publicOrigin(req, appUrl);
-  if (!code || !origin) return { status: 400, html: page(null, null, null, null) };
+  if (!code || !origin) return { status: 400, html: page(null, null, null, null, false) };
   const link = `${origin}/pair?code=${encodeURIComponent(code)}`;
   const web = `${appUrl ?? `${origin}/`}?pair=${encodeURIComponent(code)}`;
   const intent = `intent://pair?url=${encodeURIComponent(link)}#Intent;scheme=${APP_SCHEME};package=${pkg};`
     + `S.browser_fallback_url=${encodeURIComponent(web)};end`;
   const android = /Android/i.test(String(req.headers['user-agent'] ?? ''));
-  return { status: 200, html: page(code, new URL(origin).host, android ? intent : null, web) };
+  return { status: 200, html: page(code, new URL(origin).host, android ? intent : null, web, android && apk) };
 }
 
-function page(code: string | null, host: string | null, intent: string | null, web: string | null): string {
+function page(code: string | null, host: string | null, intent: string | null, web: string | null, apk: boolean): string {
   const body = code && host && web
     ? `<h1>צימוד מכשיר</h1>
 <p class="sub">חיבור המכשיר הזה לחברה בשרת <bdi dir="ltr">${esc(host)}</bdi>.</p>
@@ -74,6 +82,8 @@ function page(code: string | null, host: string | null, intent: string | null, w
 <p class="meta">קוד לשימוש אחד, בתוקף 10 דקות.</p>
 ${intent ? `<a class="btn primary" href="${esc(intent)}">פתיחה באפליקציה</a>
 <a class="btn" href="${esc(web)}">המשך בדפדפן</a>` : `<a class="btn primary" href="${esc(web)}">המשך בדפדפן</a>`}
+${apk ? `<a class="btn" href="/agent-company.apk" download>הורדת האפליקציה לאנדרואיד</a>
+<p class="meta">אחרי ההתקנה חוזרים לדף הזה ולוחצים "פתיחה באפליקציה".</p>` : ''}
 <p class="meta">באפליקציה אפשר גם להקליד את הכתובת ואת הקוד במסך הכניסה.</p>`
     : `<h1>הקישור לא שלם</h1>
 <p class="sub">חסר בו קוד צימוד. צריך קוד חדש ממסך המכשירים שבהגדרות, במכשיר שכבר מחובר.</p>`;

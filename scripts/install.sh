@@ -14,7 +14,8 @@
 #      (scripts/release.sh: the tree, the web app and the APK, checked against SHA256SUMS), or --from-tarball; a tag
 #      with no release and a branch come as the tree of the commit (git archive, no .git), without the web app
 #   4. Claude Code at the version the engine pins (scripts/install-claude.sh), `claude auth login`, canary
-#   5. the company from starter/ in COMPANY_HOME, a local git repo
+#   5. the company from starter/ in COMPANY_HOME, a local git repo; with --seed, the description written on the website
+#      (scripts/seed-apply.mjs: company/brief.txt and the owner's fields, `setup: pending` stays)
 #   6. the public address: Caddy (own domain), Cloudflare Tunnel, or Tailscale Funnel; all of them go
 #      through a user Caddy on 127.0.0.1:7480 that serves hq under /hq, /pair and assetlinks.json
 #   7. hq.config.json, linger, the units, hq up; a pairing code and its QR in the terminal
@@ -100,14 +101,16 @@ bash scripts/install.sh [options]   (later: curl -fsSL https://get.<domain>/inst
   --language en|he                      acknowledgement language (default: en)
   --accept-full-access                   the consent of step 2, for a non-interactive run
   --skip-claude-login                    test runs only: no `claude auth login` and no canary
-env: CLOUDFLARE_TUNNEL_TOKEN (tunnel; replaces a saved one), INSTALL_MIN_MEM_GB (default 16)
+  --seed CODE                            a code from the website: the manager starts from your description
+  --seed-url URL                         where that code is read (default: $HIVE_SEED_URL)
+env: CLOUDFLARE_TUNNEL_TOKEN (tunnel; replaces a saved one), INSTALL_MIN_MEM_GB (default 16), HIVE_SEED_URL
 EOF
 }
 
 # Everything runs from main, called on the last line: under `curl | bash`, a download cut short runs nothing.
 main() {
 address=""; domain=""; company_home=""; repo="${AGENT_COMPANY_REPO:-$REPO_DEFAULT}"; version=""; tarball=""
-accept=0; skip_login=0; dry_run=0; language=en
+accept=0; skip_login=0; dry_run=0; language=en; seed=""; seed_url="${HIVE_SEED_URL:-}"
 while (($#)); do
   case "$1" in
     --address) address="${2:?}"; shift 2 ;;
@@ -120,12 +123,22 @@ while (($#)); do
     --language) language="${2:?}"; shift 2 ;;
     --accept-full-access) accept=1; shift ;;
     --skip-claude-login) skip_login=1; shift ;;
+    --seed) seed="${2:?}"; shift 2 ;;
+    --seed-url) seed_url="${2:?}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "ארגומנט לא מוכר: $1 (--help)" >&2; exit 2 ;;
   esac
 done
 
 case "$language" in en|he) ;; *) echo 'language must be en or he' >&2; exit 2 ;; esac
+# The website's code: 12 characters of Crockford base32, dashes and case as the user typed them.
+if [ -n "$seed" ]; then
+  seed="$(printf '%s' "$seed" | tr -d ' -' | tr '[:lower:]' '[:upper:]')"
+  [[ "$seed" =~ ^[0-9A-HJKMNP-TV-Z]{12}$ ]] || { echo 'קוד לא תקין מהאתר: 12 תווים, למשל ABCD-EFGH-JKMN (--help)' >&2; exit 2; }
+fi
+if [ -n "$seed_url" ] && ! [[ "$seed_url" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$ || "$seed_url" =~ ^http://(127\.0\.0\.1|localhost)(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$ ]]; then
+  echo '--seed-url: כתובת https בלבד' >&2; exit 2
+fi
 if ((dry_run)); then
   printf '%s\n' '1/8 Requirements' '2/8 Full access and responsibility'
   consent_text
@@ -229,7 +242,9 @@ else
   if ((accept)); then answer=YES; say '--accept-full-access: accepted.'
   elif [ "$language" = he ]; then answer="$(ask 'לאישור והמשך יש להקליד "כן":')"
   else answer="$(ask 'Type YES to accept and continue:')"; fi
-  [[ "$answer" = YES || "$answer" = כן ]] || die "לא אושר, ההתקנה נעצרה. בלי הגישה הזו המנוע לא עובד."
+  # YES, yes or y in any case, or כן; spaces around it do not count.
+  answer="$(printf '%s' "$answer" | tr -d '[:space:]')"
+  [[ "${answer,,}" = yes || "${answer,,}" = y || "$answer" = כן ]] || die "לא אושר, ההתקנה נעצרה. בלי הגישה הזו המנוע לא עובד."
   record_set accepted_at "$(date -Is)" consent_version 2026-11-04 consent_language "$language"
   done_ "אושר"
 fi
@@ -366,6 +381,24 @@ else
   done_ "מחובר ל-GitHub ($(gh api user --jq .login 2>/dev/null || echo gh))"
 fi
 gh auth status >/dev/null 2>&1 && gh auth setup-git >/dev/null 2>&1 || true
+# The app's setup needs at least one repository the company may push to, and a new GitHub account has none: offer
+# one, private, with a README (the first commit a worktree needs). Asked once; the answer is remembered.
+if gh auth status >/dev/null 2>&1 && [ -z "$(record_get workspace_offered)" ]; then
+  pushable="$(gh api 'user/repos?per_page=100&affiliation=owner,collaborator,organization_member' \
+    --jq '[.[] | select((.archived | not) and .permissions.push)] | length' 2>/dev/null || true)"
+  if [ "$pushable" = 0 ]; then
+    if has_tty; then
+      ws="$(ask 'אין לך ב-GitHub מאגר שהחברה יכולה לעבוד בו, והאפליקציה צריכה לפחות אחד. ליצור מאגר עבודה פרטי, company-workspace? [Y/n]')"
+      ws="$(printf '%s' "$ws" | tr -d '[:space:]')"
+      if [[ -z "$ws" || "${ws,,}" = y || "${ws,,}" = yes || "$ws" = כן ]]; then
+        if gh repo create company-workspace --private --add-readme --description 'The company workspace' >/dev/null 2>&1; then
+          done_ "נוצר מאגר פרטי, company-workspace. בוחרים אותו באפליקציה."
+        else say "יצירת המאגר נכשלה. יוצרים מאגר פרטי עם README ב-https://github.com/new ובוחרים אותו באפליקציה."; fi
+      else say "בלי מאגר האפליקציה לא תתחיל. יוצרים מאגר פרטי עם README ב-https://github.com/new."; fi
+      record_set workspace_offered "$(date -Is)"
+    else say "אין ב-GitHub מאגר שהחברה יכולה לעבוד בו. יוצרים מאגר פרטי עם README ב-https://github.com/new."; fi
+  fi
+fi
 
 # ── 5. the company ───────────────────────────────────────────────────────────
 step 5 "החברה"
@@ -374,8 +407,28 @@ company_home="${company_home:-$HOME/company}"
 company_home="${company_home/#\~/$HOME}"
 mkdir -p "$(dirname "$company_home")"
 company_home="$(cd "$(dirname "$company_home")" && pwd)/$(basename "$company_home")"
+# The description from the website (--seed): scripts/seed-apply.mjs reads it once (then from $CONF/seed.json), checks
+# every field, and writes company/brief.txt and the owner's fields while `setup: pending` is there. A code that fails
+# never stops the install: the manager then asks the usual questions.
+seed_apply() { # COMPANY_HOME [--existing]
+  [ -f "$ENGINE/scripts/seed-apply.mjs" ] || { say "הגרסה הזו של המנוע לא מקבלת קוד מהאתר. ממשיכה בלי, והמנהל ישאל את השאלות הרגילות."; return 1; }
+  local rc=0
+  node "$ENGINE/scripts/seed-apply.mjs" --company "$1" --code "$seed" ${seed_url:+--url "$seed_url"} --cache "$CONF/seed.json" ${2:+"$2"} \
+    >"$CONF/seed.out" 2>&1 || rc=$?
+  case "$rc" in
+    0) done_ "התיאור מהאתר נקלט ($(tail -1 "$CONF/seed.out")). המנהל יתחיל ממנו."; record_set seed_applied_at "$(date -Is)" ;;
+    10) done_ "התיאור מהאתר כבר נקלט." ;;
+    11) say "שיחת ההקמה כבר התחילה, אז התיאור מהאתר לא נקלט." ;;
+    3) say "הקוד מהאתר לא נמצא, פג או כבר נוצל. יוצרים קוד חדש באתר ומריצים שוב את אותה פקודה, לפני שפותחים את האפליקציה." ;;
+    4) say "האתר לא ענה. מריצים שוב את אותה פקודה לפני שפותחים את האפליקציה, וההתקנה תנסה שוב." ;;
+    *) say "התיאור מהאתר לא נקלט ($(tail -1 "$CONF/seed.out")). ממשיכה בלי, והמנהל ישאל את השאלות הרגילות." ;;
+  esac
+  rm -f "$CONF/seed.out"
+  return $(( rc == 0 ? 0 : 1 ))
+}
 if [ -f "$company_home/company/org.yaml" ]; then
-  done_ "קיימת ב-$company_home. ההתקנה לא נוגעת בה."
+  if [ -n "$seed" ]; then done_ "קיימת ב-$company_home."; seed_apply "$company_home" --existing || true
+  else done_ "קיימת ב-$company_home. ההתקנה לא נוגעת בה."; fi
 else
   if [ -e "$company_home" ] && [ -n "$(ls -A "$company_home" 2>/dev/null)" ]; then
     die "$company_home קיימת ואינה ריקה, ואין בה company/org.yaml." "בוחרים תיקייה אחרת: --company-home <dir>."
@@ -384,9 +437,12 @@ else
   part="$company_home.partial"
   rm -rf "$part"; mkdir -p "$part"
   cp -r "$ENGINE/starter/company" "$ENGINE/starter/memory" "$ENGINE/starter/examples" "$part/"
+  [ -z "$seed" ] || seed_apply "$part" || true
   git -C "$part" init --quiet -b main
   # hq opens the contract's tasks in .worktrees/ here: never part of a `git add -A` (the setup commits with one).
   echo '.worktrees/' >>"$part/.git/info/exclude"
+  # The website's description stays out of git: the setup deletes it once the approved lines are written.
+  echo 'company/brief.txt' >>"$part/.git/info/exclude"
   git -C "$part" add -A
   ident=()
   git -C "$part" config user.name >/dev/null || ident+=(-c "user.name=$(id -un)")
@@ -858,7 +914,7 @@ pair_out="$(node "$ENGINE/packages/hq/src/main.ts" pair --qr 2>"$CONF/pair.err")
 rm -f "$CONF/pair.err"
 say "קוד צימוד לטלפון (תקף 10 דקות). סורקים במצלמה של הטלפון:"
 printf '%s\n' "$pair_out" | sed 's/^/  /'
-say "קוד חדש בכל זמן: node $ENGINE/packages/hq/src/main.ts pair --qr"
+say "קוד חדש בכל זמן: ~/.local/bin/company pair"
 
 # ── 8. verify ────────────────────────────────────────────────────────────────
 step 8 "בדיקה מבחוץ"

@@ -52,7 +52,7 @@ New outward actions, not fixes: an email or message to people, publishing, a pay
 None yet. They are written here from the conversation with the owner, one per topic, in this format:
 
 ```
-## dir-0002 · <short title>
+## dir-NNNN · <short title>
 
 - **Quote:** «<the owner's words>»
 - **Date:** DD/MM/YYYY · **Scope:** <whole company | project> · **Source:** <setup conversation | memory>

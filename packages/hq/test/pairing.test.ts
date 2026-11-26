@@ -2,7 +2,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeEnv } from './helpers.ts';
-import { APP_PACKAGE, assetLinks, certFingerprint, pairLink } from '../src/pairing.ts';
+import type { IncomingMessage } from 'node:http';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { APP_PACKAGE, apkAvailable, assetLinks, certFingerprint, pairLink, pairPage } from '../src/pairing.ts';
 
 // bytes 0..31 as the cert's sha256.
 const APK = 'android:apk-key-hash:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
@@ -61,6 +65,23 @@ test('pairing: hq serves /pair and assetlinks.json without a token', async () =>
     const evil = await get('/pair?code=ABCD-EFGH', { 'x-forwarded-host': '"><script>' });
     assert.equal(evil.status, 400);
   } finally { await env.cleanup(); }
+});
+
+test('pairing: an Android phone without the app gets the server\'s own APK, only when the server has one', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'apk-'));
+  try {
+    assert.equal(apkAvailable(dir), false);
+    assert.equal(apkAvailable(null), false);
+    writeFileSync(join(dir, 'agent-company.apk'), 'x');
+    assert.equal(apkAvailable(dir), true);
+    const req = (ua: string) => ({ headers: { 'x-forwarded-host': 'box.tail1.ts.net', 'user-agent': ua } }) as unknown as IncomingMessage;
+    const url = new URL('https://box.tail1.ts.net/pair?code=ABCD-EFGH');
+    const android = 'Mozilla/5.0 (Linux; Android 15) Chrome/130 Mobile';
+    assert.ok(pairPage(req(android), url, null, APP_PACKAGE, true).html.includes('href="/agent-company.apk"'));
+    assert.ok(!pairPage(req(android), url, null, APP_PACKAGE, false).html.includes('agent-company.apk'));
+    // A desktop browser cannot install it: no link there.
+    assert.ok(!pairPage(req('Mozilla/5.0 (X11; Linux x86_64)'), url, null, APP_PACKAGE, true).html.includes('agent-company.apk'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('pairing: with appUrl the page trusts it over the Host header', async () => {

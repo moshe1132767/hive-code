@@ -24,7 +24,7 @@ import { MUTE_FOR } from './conversations.ts';
 import { readRaw, UPLOAD_PART_BYTES, toDTO, UploadError } from './uploads.ts';
 import { OWNER } from '@company/shared';
 import { HomeError } from './home.ts';
-import { assetLinks, pairPage } from './pairing.ts';
+import { apkAvailable, assetLinks, pairPage } from './pairing.ts';
 import { EntryLimiter, guarded, guardedUpgrade, rejectUpgrade, requestUrl } from './http-guard.ts';
 import { normalizePath } from './error-watch.ts';
 import { companyDay, dateOf, isDate, messageBody } from './company-day.ts';
@@ -651,7 +651,7 @@ export async function startApi(hq: Hq, token: string, host: string, port: number
       }
       // The pairing link's page and the APK's key for this domain (pairing.ts): open, like /health.
       if (req.method === 'GET' && url.pathname === '/pair') {
-        const { status, html } = pairPage(req, url, hq.cfg.auth.appUrl, hq.cfg.appPackage);
+        const { status, html } = pairPage(req, url, hq.cfg.auth.appUrl, hq.cfg.appPackage, apkAvailable(hq.cfg.appReleaseDir));
         res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
           'x-frame-options': 'DENY', 'x-robots-tag': 'noindex, nofollow' });
         return res.end(html);

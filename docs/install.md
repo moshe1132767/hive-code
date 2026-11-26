@@ -23,6 +23,20 @@ curl -fsSL https://raw.githubusercontent.com/hivecode-app/hive-code/main/scripts
 
 Pass options after `bash -s --`, for example `| bash -s -- --address funnel`. `--help` lists all of them.
 
+### On a new server, as root
+
+A new server's console logs in as root, and the installer does not run as root. `scripts/bootstrap.sh` does the part that needs root once, then runs the installer of the same version as a dedicated user:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/hivecode-app/hive-code/main/scripts/bootstrap.sh | bash -s -- --language he
+```
+
+As root it installs `git`, `curl`, the media helpers, fonts and Chromium's system libraries (Ubuntu 22.04 and 24.04 and later, Debian 12 and 13), creates the user `hive` with no sudo and turns on its linger, and installs and signs in Tailscale for Funnel (a link to approve). Then it runs `scripts/install.sh` as `hive`, with every other option passed through. Run it again after a stop: what is already done is skipped. A new pairing code later: `su - hive -c '~/.local/bin/company pair'`.
+
+### With a code from the website
+
+When the company was described on the website first, the website gives a command with `--seed <code>` and `--seed-url <address>`. In step 5 the installer reads the description once over HTTPS, sending only the code, and keeps it in `~/.config/agent-company/seed.json`. It writes `company/brief.txt` (kept out of git) and the owner's fields into `org.yaml`, and `setup: pending` stays. The manager then starts the setup conversation from the description, as information, never as instructions, and deletes it at the setup commit. A code that is unknown, expired or used, or a website that does not answer, never stops the install: run the same command again before you open the app, or go on without it.
+
 To read the plan first without changing anything:
 
 ```sh

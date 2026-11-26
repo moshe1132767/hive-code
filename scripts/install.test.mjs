@@ -60,6 +60,34 @@ test('an unknown flag is refused before anything runs', () => {
   assert.equal(r.status, 2);
 });
 
+test('--seed and --seed-url are options, and a bad code or address is refused before anything runs', () => {
+  const help = spawnSync('bash', [script, '--help'], { encoding: 'utf8' });
+  assert.match(help.stdout, /--seed CODE/);
+  assert.match(help.stdout, /--seed-url URL/);
+  const home = mkdtempSync(join(tmpdir(), 'install-seed-'));
+  try {
+    for (const args of [['--seed', 'ABC-123'], ['--seed', 'ABCD-EFGH-JKMO'], ['--seed', 'ABCD-EFGH-JKMN', '--seed-url', 'http://evil.example/x']]) {
+      const r = spawnSync('bash', [script, ...args], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+      assert.equal(r.status, 2, `${args.join(' ')}: ${r.stderr}`);
+    }
+    // A good code in any case and with or without dashes passes the check (the dry run stops before any step).
+    const ok = spawnSync('bash', [script, '--dry-run', '--seed', 'abcd-efgh-jkmn', '--seed-url', 'https://site.example/api/seed'], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.deepEqual(readdirSync(home), []);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('bootstrap.sh parses, answers --help, and its browser libraries name the t64 packages on Ubuntu 24.04', () => {
+  const bootstrap = join(dirname(script), 'bootstrap.sh');
+  execFileSync('bash', ['-n', bootstrap]);
+  const r = spawnSync('bash', ['-s', '--', '--help'], { input: readFileSync(bootstrap), encoding: 'utf8' });
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /--user NAME/);
+  const src = readFileSync(bootstrap, 'utf8');
+  assert.match(src, /ubuntu:24\.04[^)]*\) echo 'libasound2t64 /);
+  assert.match(src, /ubuntu:22\.04\) echo 'libasound2 /);
+});
+
 test('the pinned downloads carry full hashes', () => {
   const src = readFileSync(script, 'utf8');
   for (const a of ['amd64', 'arm64']) {
