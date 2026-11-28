@@ -12,6 +12,7 @@ commands:
   test: npm test
   preview: npm run preview
   build: npm run build
+  ci: npm test && npm run build   # what the template's CI runs; the merge check where there is no GitHub
 ceo: {{lead_id}}
 model: strongest
 review: independent
