@@ -96,6 +96,18 @@ The first week
 
 **The demo** is the first item of `first_week`, for its team: open it as the demo task with its `done_when` in the `purpose`. The usual rules hold: no production, and the owner gets the link when it is merged.
 
+**In a company with no GitHub** ("A company with no GitHub" below), the pack's projects are new local repositories, and everything else in this chapter holds:
+- **Question 2:** the proposed names have no login, `<slug>-<key>`, and each must be missing from `company repo list`. The card calls them new projects. Do not mention GitHub.
+- **Step 4, the new repository:** `company repo create` makes the repository and its checkout, with `.worktrees/` already excluded. The skeleton goes on top of it:
+  ```bash
+  company repo create <name> --description "<one line, from the summary>"
+  cp -r "$COMPANY_HOME/pack/template/<key>/." ~/projects/<name>/
+  cd ~/projects/<name> && git add -A && git commit -q -m "Start from the ready-made company <pack id>" && git push -q origin main
+  ```
+  There is no CI run to wait for. Run the charter's `commands.ci` once in the checkout instead: it must pass before the commit.
+- **The placeholders:** `{{repo}}` is `local/<name>`, the way `company repo list` prints it.
+- **The workspace** (`local/workspace`) stays where the non-code teams keep their documents. A pack team with `repo: new` never uses it.
+
 ## Before the questions: access
 
 One message, not a card, in plain words:

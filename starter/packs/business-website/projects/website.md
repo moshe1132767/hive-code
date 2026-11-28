@@ -7,6 +7,7 @@ checkouts:
   - name: {{repo_name}}
     path: ~/projects/{{repo_name}}
     default_branch: main
+    repo: {{repo}}
 worktree_dir: .worktrees
 commands:
   test: npm test

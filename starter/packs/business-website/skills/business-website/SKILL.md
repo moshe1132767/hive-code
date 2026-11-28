@@ -42,7 +42,7 @@ The site is plain HTML and CSS from the template, with no dependencies and no bu
 
 ## Going live
 
-Only after the owner's GO. The GO card says, in plain words:
+Only after the owner's GO. In a company with no GitHub, see the last section instead. The GO card says, in plain words:
 - the site goes live at an address on GitHub Pages, which the owner can later replace with a domain of their own;
 - on a free GitHub account the repository becomes public, so its files can be seen by anyone, like the pages of any website; nothing private is in it;
 - how to roll back: undo the last change and publish again, about two minutes.
@@ -55,6 +55,13 @@ After GO, once:
 5. Send the owner the address and the screenshots. Write the address in the charter's "Deploy" section and add a probe of it under `monitoring`, by a pull request. Tell the manager the site is live, so the company's monitoring can be set up.
 
 Every later publish is step 3 alone, after a GO.
+
+## In a company with no GitHub
+
+When the system prompt says this company has no GitHub, the repository is local (`local/<name>`), and:
+- Pull requests are `company pr create` (with `--body-file` for the description and its screenshots), and the merge check is the charter's `commands.ci`. `gh` is refused there.
+- **Never mention GitHub or GitHub Pages to the owner.**
+- **Going live is not available yet** for such a company. The last item of the first week waits. When every other item is merged, tell the owner the site is ready, show the screenshots of the whole page, and say that putting it on the internet comes in a later version. Tell the manager the same.
 
 ## What this team does not do
 
