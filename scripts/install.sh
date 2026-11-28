@@ -1025,7 +1025,8 @@ done_ "הדפדפן עונה (CDP על $CDP_PORT, Playwright MCP על $PLAYWRIGH
 # so it goes into hq as the app's own consent would, and the app opens at "Almost ready". Once; it never changes anything else.
 if [ -n "$hosted" ] && [ "$(record_get consent_version)" = "$HOSTED_CONSENT_VERSION" ]; then
   consent_lang="$(record_get consent_language)"; consent_lang="${consent_lang:-$language}"
-  curl -fsS -o /dev/null -X POST "$HQ_LOCAL/api/consent" -H "authorization: Bearer $(cat "$STATE/api-token")" -H 'content-type: application/json' \
+  # The token goes as a header file, not an argument (other processes can read arguments).
+  curl -fsS -o /dev/null -X POST "$HQ_LOCAL/api/consent" -H @<(printf 'authorization: Bearer %s\n' "$(cat "$STATE/api-token")") -H 'content-type: application/json' \
     -d "{\"accepted\":true,\"version\":\"$HOSTED_CONSENT_VERSION\",\"language\":\"$consent_lang\"}" \
     || die "רישום ההסכמה ב-hq נכשל." "journalctl --user -u agent-company-hq -n 30"
   done_ "ההסכמה נרשמה ב-hq ($HOSTED_CONSENT_VERSION)"
