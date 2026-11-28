@@ -9,6 +9,7 @@ import '../../native/native_bridge.dart';
 import '../../theme/tokens.dart';
 import '../common.dart';
 import '../chat/chat_screen.dart';
+import 'claude_connect.dart';
 
 /// Wraps the existing navigation. Pairing an existing company never enters setup.
 class SetupGate extends StatefulWidget {
@@ -76,6 +77,9 @@ class _SetupScreenState extends State<SetupScreen> {
   bool accepted = false, busy = false, error = false, repoError = false, more = true;
   final checks = <String, bool?>{'claude': null, 'github': null};
   final checking = <String>{};
+  /// The account "Connect Claude" signs in, when it is a managed one (a hosted company): from /api/setup/check.
+  String? claudeAccount;
+  bool get hosted => widget.initial['hosted'] == true;
   final selected = <String>{};
   final repos = <Map<String, dynamic>>[];
   String query = '';
@@ -126,8 +130,13 @@ class _SetupScreenState extends State<SetupScreen> {
     if (checking.contains(service)) return;
     setState(() => checking.add(service));
     bool connected = false;
-    try { connected = (await widget.client.request('/api/setup/check', {'service': service}))['connected'] == true; } catch (_) { /* retry remains available */ }
-    if (mounted) setState(() { checks[service] = connected; checking.remove(service); });
+    String? account;
+    try {
+      final v = await widget.client.request('/api/setup/check', {'service': service});
+      connected = v['connected'] == true;
+      if (service == 'claude' && v['managed'] == true) account = v['account'] as String?;
+    } catch (_) { /* retry remains available */ }
+    if (mounted) setState(() { checks[service] = connected; checking.remove(service); if (service == 'claude') claudeAccount = account; });
   }
   Future<void> loadRepos() async {
     if (busy) return;
@@ -170,7 +179,7 @@ class _SetupScreenState extends State<SetupScreen> {
     Widget connection(String service, String title, String hint) => ListTile(
       contentPadding: EdgeInsets.zero,
       leading: Ic(checks[service] == true ? 'check_circle' : 'link'),
-      title: Text(title), subtitle: Text(checks[service] == true ? l.setupConnected : '${l.setupNeedsConnection}\n$hint'),
+      title: Text(title), subtitle: Text(checks[service] == true ? l.setupConnected : hint.isEmpty ? l.setupNeedsConnection : '${l.setupNeedsConnection}\n$hint'),
       trailing: checking.contains(service) ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator()) : IconButton(tooltip: l.retry, onPressed: () => check(service), icon: const Ic('refresh')),
     );
     void openConversation() {
@@ -202,18 +211,26 @@ class _SetupScreenState extends State<SetupScreen> {
           Text(titles[step], style: T.bar.copyWith(color: p.text)),
           const SizedBox(height: 24),
           if (step == 0) ...[
-            Text(l.approvedCopy15, style: T.body.copyWith(color: p.text)),
+            // A hosted company runs in its own space on Hive Code's server: its own text (install.sh consent_text_hosted).
+            Text(hosted ? l.hostedConsentIntro : l.approvedCopy15, style: T.body.copyWith(color: p.text)),
             const SizedBox(height: 16),
-            for (final row in [('terminal', l.setupCommandAccess), ('code', l.approvedCopy17), ('key', l.setupTokenAccess), ('front_hand', l.approvedCopy19)])
+            for (final row in hosted
+                ? [('terminal', l.hostedConsentCommands), ('key', l.hostedConsentClaude), ('front_hand', l.approvedCopy19)]
+                : [('terminal', l.setupCommandAccess), ('code', l.approvedCopy17), ('key', l.setupTokenAccess), ('front_hand', l.approvedCopy19)])
               ListTile(contentPadding: EdgeInsets.zero, leading: Ic(row.$1, color: p.text2), title: Text(row.$2)),
-            CheckboxListTile(key: const Key('setup-consent'), contentPadding: EdgeInsets.zero, controlAffinity: ListTileControlAffinity.leading, title: Text(l.approvedCopy20),
+            CheckboxListTile(key: const Key('setup-consent'), contentPadding: EdgeInsets.zero, controlAffinity: ListTileControlAffinity.leading, title: Text(hosted ? l.hostedConsentResponsible : l.approvedCopy20),
               subtitle: Align(alignment: AlignmentDirectional.centerStart, child: TextButton(style: TextButton.styleFrom(foregroundColor: p.read),
-                onPressed: () => showDialog<void>(context: context, builder: (context) => AlertDialog(title: Text(l.approvedCopy21), content: SingleChildScrollView(child: Text(l.setupTermsBody)), actions: [TextButton(onPressed: () => Navigator.pop(context), child: Text(l.back))])), child: Text(l.approvedCopy21))),
+                onPressed: () => showDialog<void>(context: context, builder: (context) => AlertDialog(title: Text(l.approvedCopy21), content: SingleChildScrollView(child: Text(hosted ? l.hostedTermsBody : l.setupTermsBody)), actions: [TextButton(onPressed: () => Navigator.pop(context), child: Text(l.back))])), child: Text(l.approvedCopy21))),
               value: accepted, onChanged: busy ? null : (v) => setState(() => accepted = v == true)),
           ],
           if (step == 1) ...[
             ListTile(contentPadding: EdgeInsets.zero, leading: const Ic('check_circle'), title: Text(l.setupServer)),
-            connection('claude', l.setupClaude, l.setupClaudeHint), connection('github', l.setupGithub, l.setupGithubHint),
+            // With "Connect Claude" below, its own hint says how; the terminal hint is for a server you run yourself.
+            connection('claude', l.setupClaude, claudeAccount != null ? '' : l.setupClaudeHint),
+            // A managed account signs in from here (a hosted company has no terminal): Anthropic's own sign-in, in the browser.
+            if (checks['claude'] == false && claudeAccount != null)
+              ClaudeConnect(client: widget.client, account: claudeAccount!, onConnected: () => check('claude')),
+            connection('github', l.setupGithub, l.setupGithubHint),
           ],
           if (step == 2) ...[
             TextField(decoration: InputDecoration(labelText: l.setupFindRepo, prefixIcon: const Ic('search')), controller: search, onChanged: (v) { query = v; saveDraft(); setState(() {}); }),

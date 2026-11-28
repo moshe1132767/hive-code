@@ -13,7 +13,7 @@ import '../common.dart';
 
 class SignInScreen extends StatefulWidget {
   const SignInScreen(
-      {super.key, required this.client, required this.onSignedIn, this.note, this.pairCode, this.askServer = false, this.server, this.current, this.onCancel});
+      {super.key, required this.client, required this.onSignedIn, this.note, this.pairCode, this.autoPair = false, this.askServer = false, this.server, this.current, this.onCancel});
   final AuthClient client;
   final ValueChanged<Session> onSignedIn;
   /// Why we are here, e.g. "המכשיר הזה נותק".
@@ -21,6 +21,9 @@ class SignInScreen extends StatefulWidget {
 
   /// From the pairing link.
   final String? pairCode;
+
+  /// Pair with [pairCode] as soon as the screen is up (`?pair=…&auto=1`): no tap, and no passkey prompt first.
+  final bool autoPair;
 
   /// The app (not the web build): which server is part of signing in.
   final bool askServer;
@@ -45,6 +48,14 @@ class _SignInScreenState extends State<SignInScreen> {
 
   /// Shown after the passkey prompt was dismissed during pairing: pair with the code alone.
   bool offerCodeOnly = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.autoPair && code.text.trim().isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted && !busy) _codeOnly(); });
+    }
+  }
 
   @override
   void dispose() {

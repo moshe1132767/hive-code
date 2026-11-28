@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { availableParallelism, loadavg } from 'node:os';
 
@@ -28,14 +28,19 @@ export function memInfoMb(): MemInfo {
   };
 }
 
-/** `some avg10` of /proc/pressure/memory: the share of the last 10 seconds some task waited for memory. null = no PSI here. */
-export function memPsiSome10(read: (p: string) => string = (p) => readFileSync(p, 'utf8')): number | null {
-  try {
-    const m = /^some avg10=([\d.]+)/m.exec(read('/proc/pressure/memory'));
-    return m ? Number(m[1]) : null;
-  } catch {
-    return null;
+/** Inside a container (an LXD room of a hosted company), systemd says so here. */
+export function inContainer(): boolean { return existsSync('/run/systemd/container'); }
+
+/** `some avg10` of /proc/pressure/memory: the share of the last 10 seconds some task waited for memory. null = no PSI here.
+ *  In a container /proc/pressure is the host's: its own cgroup's memory.pressure (cgroup v2, its root under cgroupns) comes first. */
+export function memPsiSome10(read: (p: string) => string = (p) => readFileSync(p, 'utf8'), container = inContainer()): number | null {
+  for (const path of container ? ['/sys/fs/cgroup/memory.pressure', '/proc/pressure/memory'] : ['/proc/pressure/memory']) {
+    try {
+      const m = /^some avg10=([\d.]+)/m.exec(read(path));
+      if (m) return Number(m[1]);
+    } catch { /* not here: the next one */ }
   }
+  return null;
 }
 
 /** Load average over the last minute and the CPUs it is shared by (#224: load from outside the shifts counts too). */

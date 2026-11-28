@@ -238,6 +238,7 @@ class _AuthGateState extends State<AuthGate> {
         askServer: widget.askServer,
         server: switching ? target?.origin : (target?.origin ?? widget.hqUrl),
         pairCode: target?.code ?? (note == null ? pairCodeFromUrl() : null), // after a sign-out the link's code is spent
+        autoPair: target?.code == null && note == null && !switching && autoPairFromUrl(),
         current: switching ? s?.backend.label : null,
         onCancel: switching ? () => setState(() => switching = false) : null,
         onSignedIn: _signedIn,

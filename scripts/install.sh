@@ -21,6 +21,14 @@
 #   7. hq.config.json, linger, the units, hq up; a pairing code and its QR in the terminal
 #   8. scripts/verify-prod.mjs against the public address (it skips what this install does not have)
 #
+# A hosted company (one room per customer on Hive Code's server, made by the hosting controller with no terminal):
+#   --address proxy --domain <host> [--listen ADDR] [--trusted-proxy CIDR]...   Caddy serves plain HTTP on LISTEN:7480 and the
+#       host's proxy terminates HTTPS for https://<host>; --hosted (the hosted consent text, a small room's capacity, consent
+#       recorded in hq), --claude-login app (the owner signs in to Claude from the app), --git local, --no-outside-check.
+#       Every answer comes as a flag; the last line is `HIVE_RESULT {json}` (ok, or the error), for the controller.
+#   --prepare-only   a room's golden image: the requirements, the engine, Node, Claude Code, Caddy and the browser, and
+#       nothing of a company (no company, address, secrets, hq.db or services). A full run on a copy then skips all of it.
+#
 # Units this script writes carry the line "$MARK" (below). It never overwrites a unit without it, so on a
 # server set up by hand (hq-host) it stops instead of replacing anything.
 set -euo pipefail
@@ -88,11 +96,51 @@ CONSENT_he
   esac
 }
 
+# The same for a hosted company (--hosted): its own space on Hive Code's server, with the owner's own Claude account.
+# Versioned copy shared with the app's ARB too (hostedConsent*, hostedTermsBody; scripts/install.test.mjs). The website shows
+# this text before its "start my company" button: scripts/hosted-consent.mjs prints it as JSON.
+consent_text_hosted() {
+  case "$language" in
+    en) cat <<'CONSENT_en'
+Full access and responsibility
+Workers act inside your company's own space on Hive Code's server, with your Claude account.
+Run commands and read, change or delete files in your company's space
+Use your own Claude account. Token usage is higher than usual, and your plan limit may run out sooner
+New versions reach your users only after you approve them
+I understand that I'm responsible for everything workers do in my company's space and with my accounts.
+Terms of use
+MIT License. This software is provided as is, without warranty. Your company runs in its own space on Hive Code's server and uses your own Claude account. You are responsible for everything workers do there and with your accounts. Token usage is high and may exhaust your plan sooner.
+CONSENT_en
+      ;;
+    he) cat <<'CONSENT_he'
+גישה מלאה ואחריות
+העובדים פועלים בתוך המרחב של החברה שלך בשרת של Hive Code, עם חשבון ה-Claude שלך.
+הרצת פקודות וקריאה, שינוי או מחיקה של קבצים במרחב של החברה
+שימוש בחשבון ה-Claude שלך. צריכת הטוקנים גבוהה מהרגיל, והמכסה עלולה להיגמר מהר יותר
+גרסה חדשה מגיעה למשתמשים רק אחרי אישור שלך
+ידוע לי שהאחריות לכל פעולה של העובדים במרחב של החברה שלי ובחשבונות שלי היא שלי.
+תנאי השימוש
+רישיון MIT. התוכנה מסופקת כמות שהיא, ללא אחריות. החברה רצה במרחב משלה בשרת של Hive Code, עם חשבון ה-Claude שלך. האחריות לכל פעולה של העובדים שם ובחשבונות שלך היא שלך. צריכת הטוקנים גבוהה ועלולה למצות את מכסת המנוי מהר מהרגיל.
+CONSENT_he
+      ;;
+  esac
+}
+CONSENT_VERSION='2026-11-04'
+HOSTED_CONSENT_VERSION='hosted-2026-11-28'
+
 usage() {
   cat <<'EOF'
 bash scripts/install.sh [options]   (later: curl -fsSL https://get.<domain>/install | bash -s -- [options])
-  --address funnel|tunnel|domain|local   how the phone reaches hq (asked when missing; remembered)
-  --domain NAME                          for tunnel and domain
+  --address funnel|tunnel|domain|local|proxy   how the phone reaches hq (asked when missing; remembered)
+                                         proxy: the host's own proxy terminates HTTPS for --domain (a hosted room)
+  --domain NAME                          for tunnel, domain and proxy
+  --listen ADDR                          proxy: where Caddy's plain HTTP listens (default 127.0.0.1)
+  --trusted-proxy CIDR                   proxy: the host's proxy, trusted for the client address (repeatable; loopback always)
+  --hosted                               a hosted company: the hosted consent text, a small room's capacity, consent in hq
+  --claude-login terminal|app            app: no terminal sign-in; one managed account the owner connects from the app
+  --git github|local                     local: the company works without GitHub (hq.config.json git.mode)
+  --no-outside-check                     skip step 8's check through the public address
+  --prepare-only                         a golden image: install the binaries only, nothing of a company
   --company-home DIR                     where the company lives (default: $COMPANY_HOME, else ~/company)
   --repo URL|PATH                        the engine repo (default: $AGENT_COMPANY_REPO, else GitHub)
   --version REF                          engine tag (default: the newest v* tag; main when there is none)
@@ -103,7 +151,7 @@ bash scripts/install.sh [options]   (later: curl -fsSL https://get.<domain>/inst
   --skip-claude-login                    test runs only: no `claude auth login` and no canary
   --seed CODE                            a code from the website: the manager starts from your description
   --seed-url URL                         where that code is read (default: $HIVE_SEED_URL)
-env: CLOUDFLARE_TUNNEL_TOKEN (tunnel; replaces a saved one), INSTALL_MIN_MEM_GB (default 16), HIVE_SEED_URL
+env: CLOUDFLARE_TUNNEL_TOKEN (tunnel; replaces a saved one), INSTALL_MIN_MEM_GB (default 16; 2 with --hosted or --prepare-only), HIVE_SEED_URL
 EOF
 }
 
@@ -111,10 +159,18 @@ EOF
 main() {
 address=""; domain=""; company_home=""; repo="${AGENT_COMPANY_REPO:-$REPO_DEFAULT}"; version=""; tarball=""
 accept=0; skip_login=0; dry_run=0; language=en; seed=""; seed_url="${HIVE_SEED_URL:-}"
+listen=""; trusted=(); hosted=""; claude_login=""; git_mode=""; outside_check=1; prepare_only=0
 while (($#)); do
   case "$1" in
     --address) address="${2:?}"; shift 2 ;;
     --domain) domain="${2:?}"; shift 2 ;;
+    --listen) listen="${2:?}"; shift 2 ;;
+    --trusted-proxy) trusted+=("${2:?}"); shift 2 ;;
+    --hosted) hosted=1; shift ;;
+    --claude-login) claude_login="${2:?}"; shift 2 ;;
+    --git) git_mode="${2:?}"; shift 2 ;;
+    --no-outside-check) outside_check=0; shift ;;
+    --prepare-only) prepare_only=1; shift ;;
     --company-home) company_home="${2:?}"; shift 2 ;;
     --repo) repo="${2:?}"; shift 2 ;;
     --version) version="${2:?}"; shift 2 ;;
@@ -131,6 +187,14 @@ while (($#)); do
 done
 
 case "$language" in en|he) ;; *) echo 'language must be en or he' >&2; exit 2 ;; esac
+case "$claude_login" in ''|terminal|app) ;; *) echo '--claude-login: terminal or app' >&2; exit 2 ;; esac
+case "$git_mode" in ''|github|local) ;; *) echo '--git: github or local' >&2; exit 2 ;; esac
+if [ -n "$listen" ] && ! [[ "$listen" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ || "$listen" =~ ^[0-9A-Fa-f:]+$ ]]; then
+  echo '--listen: an IP address, for example 127.0.0.1 or 0.0.0.0' >&2; exit 2
+fi
+for t in ${trusted[@]+"${trusted[@]}"}; do
+  [[ "$t" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$ || "$t" =~ ^[0-9A-Fa-f:]+/[0-9]{1,3}$ ]] || { echo "--trusted-proxy: a CIDR, for example 10.77.0.1/32 (got $t)" >&2; exit 2; }
+done
 # The website's code: 12 characters of Crockford base32, dashes and case as the user typed them.
 if [ -n "$seed" ]; then
   seed="$(printf '%s' "$seed" | tr -d ' -' | tr '[:lower:]' '[:upper:]')"
@@ -141,7 +205,7 @@ if [ -n "$seed_url" ] && ! [[ "$seed_url" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/
 fi
 if ((dry_run)); then
   printf '%s\n' '1/8 Requirements' '2/8 Full access and responsibility'
-  consent_text
+  if [ -n "$hosted" ]; then consent_text_hosted; else consent_text; fi
   printf '%s\n' '3/8 Engine' '4/8 Company' '5/8 Claude and GitHub' '6/8 Server connection' '7/8 Services, daily backup and disk cleanup' '8/8 Pair device, acknowledge and choose projects'
   return
 fi
@@ -150,7 +214,11 @@ fi
 step() { printf '\n\033[1m%s/8 · %s\033[0m\n' "$1" "$2"; }
 say() { printf '  %s\n' "$*"; }
 done_() { printf '  ✓ %s\n' "$*"; }
-die() { printf '\n  ✗ %s\n' "$1" >&2; shift; for l in "$@"; do printf '    %s\n' "$l" >&2; done; exit 1; }
+# The last line of every run, for the hosting controller: `HIVE_RESULT {"ok":true,...}` or `HIVE_RESULT {"ok":false,"error":...}`.
+json_str() { node -e 'process.stdout.write(JSON.stringify(process.argv[1]))' "$1" 2>/dev/null || printf '"%s"' "$(printf '%s' "$1" | tr -d '"\\' | tr '\n\t' '  ')"; }
+result() { printf 'HIVE_RESULT %s\n' "$1"; }
+die() { printf '\n  ✗ %s\n' "$1" >&2; local first="$1"; shift; for l in "$@"; do printf '    %s\n' "$l" >&2; done
+  result "{\"ok\":false,\"error\":$(json_str "$first")}"; exit 1; }
 has_tty() { [ -r /dev/tty ] && [ -w /dev/tty ] && { : </dev/tty; } 2>/dev/null; }
 # Under `curl | bash` stdin is the script itself: every answer comes from the terminal.
 ask() { local q="$1" a; has_tty || die "אין terminal לשאלה: $q" "הריצו מ-terminal, או העבירו את התשובה כ-flag (--help)."; printf '  %s ' "$q" >/dev/tty; IFS= read -r a </dev/tty; printf '%s' "$a"; }
@@ -175,6 +243,68 @@ for(let i=0;i<kv.length;i+=2)r[kv[i]]=kv[i+1];fs.writeFileSync(f,JSON.stringify(
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export NPM_CONFIG_UPDATE_NOTIFIER=false
 export PATH="$HOME/.local/bin:$PATH"
+
+# Caddy and the workers' browser: binaries in the user's own directories, each kept when already there. Functions, so
+# that a golden image (--prepare-only) installs them without any company, and a full run on its copy finds them.
+install_caddy() {
+  mkdir -p "$BIN"
+  caddy="$BIN/caddy-$CADDY_VERSION"
+  if [ ! -x "$caddy" ]; then
+    sha_var="CADDY_SHA512_$arch"
+    tgz="$(mktemp)"
+    fetch_pinned "https://github.com/caddyserver/caddy/releases/download/v$CADDY_VERSION/caddy_${CADDY_VERSION}_linux_$arch.tar.gz" "$tgz" sha512 "${!sha_var}"
+    tar -xzf "$tgz" -C "$BIN" caddy || die "פריסת Caddy מהארכיון נכשלה."
+    mv "$BIN/caddy" "$caddy"
+    chmod 755 "$caddy"
+    rm -f "$tgz"
+  fi
+  done_ "Caddy $CADDY_VERSION"
+}
+install_browser() {
+  browser_root="$SHARE/browser"
+  bstate="$STATE/browser"
+  mkdir -p "$browser_root" "$bstate/output" "$bstate/memory" "$bstate/work"; chmod 700 "$bstate"
+  pw_mcp="$browser_root/playwright-mcp-$PLAYWRIGHT_MCP_VERSION"
+  if [ ! -x "$pw_mcp/node_modules/.bin/playwright-mcp" ]; then
+    say "מתקין את הדפדפן: Playwright MCP $PLAYWRIGHT_MCP_VERSION"
+    rm -rf "$pw_mcp.partial"; mkdir -p "$pw_mcp.partial"
+    npm install --prefix "$pw_mcp.partial" --no-audit --no-fund --no-save --loglevel=error "@playwright/mcp@$PLAYWRIGHT_MCP_VERSION" >/dev/null 2>&1 \
+      || die "ההתקנה של Playwright MCP נכשלה." "npm install @playwright/mcp@$PLAYWRIGHT_MCP_VERSION"
+    rm -rf "$pw_mcp"; mv -T "$pw_mcp.partial" "$pw_mcp"
+  fi
+  export PLAYWRIGHT_BROWSERS_PATH="$browser_root/ms-playwright"
+  chrome="$(ls -d "$PLAYWRIGHT_BROWSERS_PATH"/chromium-*/chrome-linux*/chrome 2>/dev/null | head -1 || true)"
+  if [ -z "$chrome" ]; then
+    say "מוריד את Chromium (פעם אחת, כ-170MB)"
+    node "$pw_mcp/node_modules/playwright-core/cli.js" install chromium >/dev/null 2>&1 \
+      || die "ההורדה של Chromium נכשלה." "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH node $pw_mcp/node_modules/playwright-core/cli.js install chromium"
+    chrome="$(ls -d "$PLAYWRIGHT_BROWSERS_PATH"/chromium-*/chrome-linux*/chrome 2>/dev/null | head -1 || true)"
+    [ -n "$chrome" ] || die "Chromium הורד, אבל לא מצאתי אותו ב-$PLAYWRIGHT_BROWSERS_PATH."
+  fi
+  if ldd "$chrome" 2>/dev/null | grep -q 'not found'; then
+    die "ל-Chrome חסרות ספריות מערכת. פקודה אחת עם sudo, ואז מריצים שוב:" \
+      "sudo env PATH=\"$PATH\" PLAYWRIGHT_BROWSERS_PATH=\"$PLAYWRIGHT_BROWSERS_PATH\" node $pw_mcp/node_modules/playwright-core/cli.js install-deps chromium"
+  fi
+  bm="$browser_root/browser-memory-${BROWSER_MEMORY_SHA:0:12}"
+  if [ ! -f "$bm/.install-ok" ]; then
+    say "מתקין את browser-memory (${BROWSER_MEMORY_SHA:0:7})"
+    rm -rf "$bm.partial" "$bm.git"; mkdir -p "$bm.partial"
+    git clone --quiet --bare "$BROWSER_MEMORY_REPO" "$bm.git" || die "לא הצלחתי להוריד את browser-memory מ-$BROWSER_MEMORY_REPO."
+    git -C "$bm.git" archive "$BROWSER_MEMORY_SHA" | tar -x -C "$bm.partial" || die "אין את ${BROWSER_MEMORY_SHA:0:7} ב-$BROWSER_MEMORY_REPO."
+    rm -rf "$bm.git"
+    (cd "$bm.partial" && npm ci --omit=dev --no-audit --no-fund --loglevel=error >/dev/null 2>&1) || die "npm ci של browser-memory נכשל."
+    touch "$bm.partial/.install-ok"; rm -rf "$bm"; mv -T "$bm.partial" "$bm"
+  fi
+  # What a shift adds as its `browser` MCP server (packages/shift-host/src/cli.ts). The owner's own `browser` in
+  # ~/.claude.json, when there is one, wins.
+  browser_mcp="$(node -e 'const [node, gw, out, mem, work, cdp, mcp] = process.argv.slice(1);
+  process.stdout.write(JSON.stringify({ type: "stdio", command: node, args: [gw], env: {
+    PLAYWRIGHT_MCP_URL: `http://127.0.0.1:${mcp}/mcp`, PLAYWRIGHT_MCP_OUTPUT_DIR: out, BROWSER_CDP_URL: `http://127.0.0.1:${cdp}`,
+    BROWSER_MEMORY_DIR: mem, BROWSER_WORK_DIR: work, BROWSER_CREDENTIALS_FILE: mem + "/credentials.json" } }, null, 2) + "\n");' \
+    "$(command -v node)" "$bm/src/gateway/index.ts" "$bstate/output" "$bstate/memory" "$bstate/work" "$CDP_PORT" "$PLAYWRIGHT_MCP_PORT")"
+  if [ "$(cat "$bstate/mcp.json" 2>/dev/null)" != "${browser_mcp%$'\n'}" ]; then (umask 077; printf '%s' "$browser_mcp" >"$bstate/mcp.json"); fi
+  done_ "הדפדפן: Chromium, Playwright MCP $PLAYWRIGHT_MCP_VERSION ו-browser-memory"
+}
 
 # ── 1. requirements ──────────────────────────────────────────────────────────
 step 1 "דרישות"
@@ -215,7 +345,9 @@ if ! command -v gh >/dev/null && [ -n "$arch" ]; then
   ln -sfn "$BIN/gh-$GH_VERSION" "$HOME/.local/bin/gh"
 fi
 command -v gh >/dev/null || missing+=("gh: לא מותקן (https://cli.github.com)")
-min_gb="${INSTALL_MIN_MEM_GB:-16}"
+# A hosted room (and its golden image) is small by design: its memory is the room's cap, not a whole server's.
+min_default=16; { [ -n "$hosted" ] || [ "$(record_get hosted)" = 1 ] || ((prepare_only)); } && min_default=2
+min_gb="${INSTALL_MIN_MEM_GB:-$min_default}"
 mem_kb="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)"
 # A 16GB machine reports a little less (the kernel keeps some): 93% is enough.
 [ "$mem_kb" -ge $((min_gb * 1024 * 1024 * 93 / 100)) ] || missing+=("זיכרון: $((mem_kb / 1024 / 1024))GB, צריך ${min_gb}GB לפחות (כ-5GB לכל עובד פעיל)")
@@ -234,18 +366,24 @@ for c in python3 pdfinfo pdftoppm libreoffice ffmpeg ffprobe; do command -v "$c"
 ((${#media[@]} == 0)) || say "לא מותקנים: ${media[*]}. תצוגות ותמלול של חלק מהקבצים ימתינו. לא חובה; להתקנה: sudo apt-get install python3 poppler-utils libreoffice ffmpeg"
 
 # ── 2. consent ───────────────────────────────────────────────────────────────
+# --hosted is remembered: a later run on the same room (a repair) keeps the hosted text, version and capacity.
+hosted="${hosted:-$(record_get hosted)}"
+[ -z "$hosted" ] || record_set hosted 1
+want_consent="$CONSENT_VERSION"; [ -z "$hosted" ] || want_consent="$HOSTED_CONSENT_VERSION"
 step 2 "הגישה של העובדים"
-if [ "$(record_get consent_version)" = 2026-11-04 ]; then
+if ((prepare_only)); then
+  done_ "‏--prepare-only: אין עדיין חברה, אז אין הסכמה. היא תינתן בהתקנה של כל חברה."
+elif [ "$(record_get consent_version)" = "$want_consent" ]; then
   done_ "אושר ב-$(record_get accepted_at)"
 else
-  consent_text
+  if [ -n "$hosted" ]; then consent_text_hosted; else consent_text; fi
   if ((accept)); then answer=YES; say '--accept-full-access: accepted.'
   elif [ "$language" = he ]; then answer="$(ask 'לאישור והמשך יש להקליד "כן":')"
   else answer="$(ask 'Type YES to accept and continue:')"; fi
   # YES, yes or y in any case, or כן; spaces around it do not count.
   answer="$(printf '%s' "$answer" | tr -d '[:space:]')"
   [[ "${answer,,}" = yes || "${answer,,}" = y || "$answer" = כן ]] || die "לא אושר, ההתקנה נעצרה. בלי הגישה הזו המנוע לא עובד."
-  record_set accepted_at "$(date -Is)" consent_version 2026-11-04 consent_language "$language"
+  record_set accepted_at "$(date -Is)" consent_version "$want_consent" consent_language "$language"
   done_ "אושר"
 fi
 
@@ -305,7 +443,8 @@ else
       rm -rf "$ENGINES/.$name.partial" "$dest"
       mv -T "$tmp" "$ENGINES/.$name.partial"
     fi
-    say "השחרור $name (המנוע, האפליקציה ל-web וה-APK), ה-checksum תקין"
+    if [ -d "$ENGINES/.$name.partial/apk" ] || [ -d "$dest/apk" ]; then say "השחרור $name (המנוע, האפליקציה ל-web וה-APK), ה-checksum תקין"
+    else say "השחרור $name (המנוע והאפליקציה ל-web, בלי APK), ה-checksum תקין"; fi
   else
     # A tag keeps its name; a branch or a commit is named by its commit, so `current` always means one tree.
     if ((from_code_sha == 0)) && git ls-remote --tags "$repo" "refs/tags/$version" | grep -q .; then name="$version"; else name="${sha:0:12}"; fi
@@ -351,7 +490,15 @@ claude="$claude_root/$claude_ver/claude"
 if [ -x "$claude" ]; then done_ "גרסה $claude_ver מותקנת"
 else say "מתקין את Claude Code $claude_ver (גרסה נעולה, לא נוגע ב-claude הגלובלי)"; bash "$ENGINE/scripts/install-claude.sh" "$claude_ver" >/dev/null; done_ "גרסה $claude_ver הותקנה"; fi
 logged_in() { DISABLE_AUTOUPDATER=1 "$claude" auth status >/dev/null 2>&1; }
-if logged_in; then done_ "מחובר לחשבון Claude"
+claude_login="${claude_login:-$(record_get claude_login)}"; claude_login="${claude_login:-terminal}"
+git_mode="${git_mode:-$(record_get git_mode)}"; git_mode="${git_mode:-github}"
+((prepare_only)) || record_set claude_login "$claude_login" git_mode "$git_mode"
+# Signing in from the app (a hosted room has no terminal): hq runs Anthropic's own `claude auth login` for one managed
+# account and walks the owner through it in setup's "Connect Claude" (accounts.ts). Nothing to do here, and no canary yet.
+app_login=0; { [ "$claude_login" = app ] || ((prepare_only)); } && app_login=1
+if ((prepare_only)); then done_ "‏--prepare-only: Claude Code $claude_ver מותקן, בלי התחברות"
+elif ((app_login)); then done_ "‏--claude-login app: ההתחברות ל-Claude תהיה מהאפליקציה, בשלב 'כמעט מוכנה'"
+elif logged_in; then done_ "מחובר לחשבון Claude"
 elif ((skip_login)); then say "‏--skip-claude-login: בלי התחברות. העובדים לא יעלו עד claude auth login."
 else
   has_tty || die "צריך להתחבר לחשבון Claude, ואין terminal." "הריצו מ-terminal."
@@ -361,6 +508,7 @@ else
   done_ "מחובר לחשבון Claude"
 fi
 if [ "$(readlink "$claude_root/current" 2>/dev/null)" = "$claude_ver" ]; then done_ "canary עבר, current -> $claude_ver"
+elif ((app_login)); then say "בלי התחברות אין canary. המנוע ישתמש ב-$claude_ver ישירות."
 elif logged_in; then
   say "מריץ canary: משמרת קצרה אחת שבודקת שהגרסה עובדת עם המנוע (כדקה)"
   mkdir -p "$CONF"
@@ -371,7 +519,10 @@ elif logged_in; then
 else say "בלי התחברות אין canary. המנוע ישתמש ב-$claude_ver ישירות."; fi
 
 # GitHub: the workers open their pull requests with gh, and the app lists the repositories from it.
-if gh auth status >/dev/null 2>&1; then done_ "מחובר ל-GitHub ($(gh api user --jq .login 2>/dev/null || echo gh))"
+# Not for a golden image, nor for a company that works without GitHub (--git local).
+if ((prepare_only)); then done_ "‏GitHub: לא בהכנה (--prepare-only)"
+elif [ "$git_mode" = local ]; then done_ "‏GitHub: לא נדרש (--git local)"
+elif gh auth status >/dev/null 2>&1; then done_ "מחובר ל-GitHub ($(gh api user --jq .login 2>/dev/null || echo gh))"
 elif ((skip_login)) || ! has_tty; then say "‏gh לא מחובר. העובדים צריכים אותו לשינויים בקוד: gh auth login, ואז gh auth setup-git."
 else
   say "מתחבר ל-GitHub: מופיע קוד חד-פעמי וקישור. פותחים את הקישור בכל מכשיר, מקלידים את הקוד ומאשרים."
@@ -380,10 +531,10 @@ else
   gh auth status >/dev/null 2>&1 || die "ההתחברות ל-GitHub לא הושלמה. מריצים שוב את ההתקנה, והיא ממשיכה מכאן."
   done_ "מחובר ל-GitHub ($(gh api user --jq .login 2>/dev/null || echo gh))"
 fi
-gh auth status >/dev/null 2>&1 && gh auth setup-git >/dev/null 2>&1 || true
+((prepare_only)) || [ "$git_mode" = local ] || { gh auth status >/dev/null 2>&1 && gh auth setup-git >/dev/null 2>&1; } || true
 # The app's setup needs at least one repository the company may push to, and a new GitHub account has none: offer
 # one, private, with a README (the first commit a worktree needs). Asked once; the answer is remembered.
-if gh auth status >/dev/null 2>&1 && [ -z "$(record_get workspace_offered)" ]; then
+if ((prepare_only == 0)) && [ "$git_mode" != local ] && gh auth status >/dev/null 2>&1 && [ -z "$(record_get workspace_offered)" ]; then
   pushable="$(gh api 'user/repos?per_page=100&affiliation=owner,collaborator,organization_member' \
     --jq '[.[] | select((.archived | not) and .permissions.push)] | length' 2>/dev/null || true)"
   if [ "$pushable" = 0 ]; then
@@ -398,6 +549,15 @@ if gh auth status >/dev/null 2>&1 && [ -z "$(record_get workspace_offered)" ]; t
       record_set workspace_offered "$(date -Is)"
     else say "אין ב-GitHub מאגר שהחברה יכולה לעבוד בו. יוצרים מאגר פרטי עם README ב-https://github.com/new."; fi
   fi
+fi
+
+# ── --prepare-only: the rest of the binaries, and nothing of a company ─────────
+if ((prepare_only)); then
+  install_caddy
+  install_browser
+  printf '\n\033[1mהמכונה מוכנה להעתקה: המנוע, Claude Code, Caddy והדפדפן מותקנים, בלי חברה ובלי שירותים.\033[0m\n'
+  result "{\"ok\":true,\"prepared\":true,\"engine\":$(json_str "$(readlink "$ENGINE")")}"
+  return 0
 fi
 
 # ── 5. the company ───────────────────────────────────────────────────────────
@@ -477,30 +637,28 @@ if [ -z "$address" ]; then
 EOF
   case "$(ask 'מספר [1]:')" in 1|"") address=funnel ;; 2) address=tunnel ;; 3) address=domain ;; 4) address=local ;; *) die "אפשרות לא מוכרת." ;; esac
 fi
-case "$address" in funnel|tunnel|domain|local) ;; *) die "‏--address: funnel, tunnel, domain או local." ;; esac
+case "$address" in funnel|tunnel|domain|local|proxy) ;; *) die "‏--address: funnel, tunnel, domain, local או proxy." ;; esac
+[ "$address" != proxy ] || [ -n "$domain" ] || die "‏--address proxy צריך --domain: השם שה-proxy של השרת מגיש בשבילו HTTPS."
 if [[ "$address" = tunnel || "$address" = domain ]] && [ -z "$domain" ]; then domain="$(ask 'הדומיין (למשל hq.example.com):')"; fi
 domain="${domain#https://}"; domain="${domain%%/*}"
-if [[ "$address" = tunnel || "$address" = domain ]]; then
+if [[ "$address" = tunnel || "$address" = domain || "$address" = proxy ]]; then
   [[ "$domain" =~ ^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || die "דומיין לא תקין: '$domain'"
 fi
+# proxy: Caddy listens on --listen (a room's own address, for the host's proxy) and trusts that proxy for the client's
+# address; every other mode stays on loopback, where Funnel, Tunnel and the domain's own Caddy site reach it.
+listen="${listen:-$(record_get listen)}"; listen="${listen:-127.0.0.1}"
+if ((${#trusted[@]} == 0)) && [ -n "$(record_get trusted_proxies)" ]; then IFS=, read -r -a trusted <<<"$(record_get trusted_proxies)"; fi
+web_bind=127.0.0.1; [ "$address" != proxy ] || web_bind="$listen"
+# Where this machine itself reaches Caddy: the address it binds, or loopback when it binds them all.
+web_local="$web_bind"; case "$web_bind" in 0.0.0.0|::) web_local=127.0.0.1 ;; *:*) web_local="[$web_bind]" ;; esac
+trusted_extra=""; [ "$address" != proxy ] || trusted_extra="${trusted[*]+ ${trusted[*]}}"
 
-mkdir -p "$BIN"
-caddy="$BIN/caddy-$CADDY_VERSION"
-if [ ! -x "$caddy" ]; then
-  sha_var="CADDY_SHA512_$arch"
-  tgz="$(mktemp)"
-  fetch_pinned "https://github.com/caddyserver/caddy/releases/download/v$CADDY_VERSION/caddy_${CADDY_VERSION}_linux_$arch.tar.gz" "$tgz" sha512 "${!sha_var}"
-  tar -xzf "$tgz" -C "$BIN" caddy || die "פריסת Caddy מהארכיון נכשלה."
-  mv "$BIN/caddy" "$caddy"
-  chmod 755 "$caddy"
-  rm -f "$tgz"
-fi
-done_ "Caddy $CADDY_VERSION"
+install_caddy
 
 origin=""
 case "$address" in
   local) origin="http://localhost:$WEB_PORT" ;;
-  domain|tunnel) origin="https://$domain" ;;
+  domain|tunnel|proxy) origin="https://$domain" ;;
   funnel)
     command -v tailscale >/dev/null || die "Tailscale לא מותקן. מתקינים פעם אחת (דורש sudo), ומריצים שוב:" \
       "curl -fsSL https://tailscale.com/install.sh | sh" "sudo tailscale up" "sudo tailscale set --operator=$(id -un)"
@@ -511,6 +669,7 @@ case "$address" in
     origin="https://$ts_host" ;;
 esac
 record_set address "$address" domain "$domain"
+[ "$address" != proxy ] || record_set listen "$listen" trusted_proxies "$(IFS=,; printf '%s' "${trusted[*]+${trusted[*]}}")"
 
 # The web app comes with an engine release (web/). An engine installed from the code has none: a short page that points
 # to the Android app takes its place, inside that engine, so a later release brings the real one with it.
@@ -533,7 +692,7 @@ $MARK
 {
 	admin off
 	servers {
-		trusted_proxies static 127.0.0.1/32 ::1/128
+		trusted_proxies static 127.0.0.1/32 ::1/128$trusted_extra
 		trusted_proxies_strict
 	}
 	$( [ "$address" = domain ] || printf 'auto_https off' )
@@ -576,7 +735,7 @@ $MARK
 }
 
 http://:$WEB_PORT {
-	bind 127.0.0.1
+	bind $web_bind
 	import hq
 }
 $domain_site
@@ -600,49 +759,7 @@ fi
 # 127.0.0.1:$CDP_PORT; Playwright MCP attached to it; and browser-memory, the MCP gateway each worker talks to (the shift
 # host adds it from $STATE/browser/mcp.json). A login the worker cannot do goes to the phone through hq's tab handoff.
 # Everything in the user's own directories; Chrome's system libraries are the one thing that may need sudo.
-browser_root="$SHARE/browser"
-bstate="$STATE/browser"
-mkdir -p "$browser_root" "$bstate/output" "$bstate/memory" "$bstate/work"; chmod 700 "$bstate"
-pw_mcp="$browser_root/playwright-mcp-$PLAYWRIGHT_MCP_VERSION"
-if [ ! -x "$pw_mcp/node_modules/.bin/playwright-mcp" ]; then
-  say "מתקין את הדפדפן: Playwright MCP $PLAYWRIGHT_MCP_VERSION"
-  rm -rf "$pw_mcp.partial"; mkdir -p "$pw_mcp.partial"
-  npm install --prefix "$pw_mcp.partial" --no-audit --no-fund --no-save --loglevel=error "@playwright/mcp@$PLAYWRIGHT_MCP_VERSION" >/dev/null 2>&1 \
-    || die "ההתקנה של Playwright MCP נכשלה." "npm install @playwright/mcp@$PLAYWRIGHT_MCP_VERSION"
-  rm -rf "$pw_mcp"; mv -T "$pw_mcp.partial" "$pw_mcp"
-fi
-export PLAYWRIGHT_BROWSERS_PATH="$browser_root/ms-playwright"
-chrome="$(ls -d "$PLAYWRIGHT_BROWSERS_PATH"/chromium-*/chrome-linux*/chrome 2>/dev/null | head -1 || true)"
-if [ -z "$chrome" ]; then
-  say "מוריד את Chromium (פעם אחת, כ-170MB)"
-  node "$pw_mcp/node_modules/playwright-core/cli.js" install chromium >/dev/null 2>&1 \
-    || die "ההורדה של Chromium נכשלה." "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH node $pw_mcp/node_modules/playwright-core/cli.js install chromium"
-  chrome="$(ls -d "$PLAYWRIGHT_BROWSERS_PATH"/chromium-*/chrome-linux*/chrome 2>/dev/null | head -1 || true)"
-  [ -n "$chrome" ] || die "Chromium הורד, אבל לא מצאתי אותו ב-$PLAYWRIGHT_BROWSERS_PATH."
-fi
-if ldd "$chrome" 2>/dev/null | grep -q 'not found'; then
-  die "ל-Chrome חסרות ספריות מערכת. פקודה אחת עם sudo, ואז מריצים שוב:" \
-    "sudo env PATH=\"$PATH\" PLAYWRIGHT_BROWSERS_PATH=\"$PLAYWRIGHT_BROWSERS_PATH\" node $pw_mcp/node_modules/playwright-core/cli.js install-deps chromium"
-fi
-bm="$browser_root/browser-memory-${BROWSER_MEMORY_SHA:0:12}"
-if [ ! -f "$bm/.install-ok" ]; then
-  say "מתקין את browser-memory (${BROWSER_MEMORY_SHA:0:7})"
-  rm -rf "$bm.partial" "$bm.git"; mkdir -p "$bm.partial"
-  git clone --quiet --bare "$BROWSER_MEMORY_REPO" "$bm.git" || die "לא הצלחתי להוריד את browser-memory מ-$BROWSER_MEMORY_REPO."
-  git -C "$bm.git" archive "$BROWSER_MEMORY_SHA" | tar -x -C "$bm.partial" || die "אין את ${BROWSER_MEMORY_SHA:0:7} ב-$BROWSER_MEMORY_REPO."
-  rm -rf "$bm.git"
-  (cd "$bm.partial" && npm ci --omit=dev --no-audit --no-fund --loglevel=error >/dev/null 2>&1) || die "npm ci של browser-memory נכשל."
-  touch "$bm.partial/.install-ok"; rm -rf "$bm"; mv -T "$bm.partial" "$bm"
-fi
-# What a shift adds as its `browser` MCP server (packages/shift-host/src/cli.ts). The owner's own `browser` in
-# ~/.claude.json, when there is one, wins.
-browser_mcp="$(node -e 'const [node, gw, out, mem, work, cdp, mcp] = process.argv.slice(1);
-process.stdout.write(JSON.stringify({ type: "stdio", command: node, args: [gw], env: {
-  PLAYWRIGHT_MCP_URL: `http://127.0.0.1:${mcp}/mcp`, PLAYWRIGHT_MCP_OUTPUT_DIR: out, BROWSER_CDP_URL: `http://127.0.0.1:${cdp}`,
-  BROWSER_MEMORY_DIR: mem, BROWSER_WORK_DIR: work, BROWSER_CREDENTIALS_FILE: mem + "/credentials.json" } }, null, 2) + "\n");' \
-  "$(command -v node)" "$bm/src/gateway/index.ts" "$bstate/output" "$bstate/memory" "$bstate/work" "$CDP_PORT" "$PLAYWRIGHT_MCP_PORT")"
-if [ "$(cat "$bstate/mcp.json" 2>/dev/null)" != "${browser_mcp%$'\n'}" ]; then (umask 077; printf '%s' "$browser_mcp" >"$bstate/mcp.json"); fi
-done_ "הדפדפן: Chromium, Playwright MCP $PLAYWRIGHT_MCP_VERSION ו-browser-memory"
+install_browser
 
 # ── units ────────────────────────────────────────────────────────────────────
 node_bin="$(command -v node)"
@@ -790,9 +907,10 @@ WantedBy=default.target"
 # ── 7. hq ────────────────────────────────────────────────────────────────────
 step 7 "hq"
 mkdir -p "$STATE"; chmod 700 "$STATE"
-cfg_changed="$(node - "$STATE/hq.config.json" "$company_home" "$origin" "$UNITS/company-shift@.service" "$(id -un)" "$HOME" "$ENGINE/apk" <<'EOF'
+cfg_changed="$(node - "$STATE/hq.config.json" "$company_home" "$origin" "$UNITS/company-shift@.service" "$(id -un)" "$HOME" "$ENGINE/apk" \
+  "${hosted:-0}" "$claude_login" "$git_mode" <<'EOF'
 const fs = require('fs');
-const [file, companyHome, origin, shiftTemplate, user, home, appReleaseDir] = process.argv.slice(2);
+const [file, companyHome, origin, shiftTemplate, user, home, appReleaseDir, hosted, claudeLogin, gitMode] = process.argv.slice(2);
 let c = {};
 try { c = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
 const before = JSON.stringify(c);
@@ -816,6 +934,19 @@ c.auth.userName ??= user;
 c.auth.userDisplayName ??= user;
 // The tab handoff's links go out on the same origin, under /tab (the Caddyfile above).
 c.tab = { ...(c.tab ?? {}), baseUrl: `${origin}/tab` };
+// A hosted room (--hosted): its consent text and a small room's capacity (a hard memory cap of a few GB, not a server):
+// two workers at most, and 512MB kept free instead of 4GB (scheduler.ts capacity). What the file already says stays.
+if (hosted === '1') {
+  c.hosted = true;
+  c.capacity = { ...(c.capacity ?? {}) };
+  c.capacity.reserveMb ??= 512;
+  c.capacity.maxSlots ??= 2;
+}
+// --claude-login app: one managed account, open until its first sign-in binds it (accounts.ts openExpect). The owner
+// connects it from the app; accounts set by hand are never replaced.
+if (claudeLogin === 'app' && !Array.isArray(c.accounts)) c.accounts = [{ name: 'claude', label: 'Claude', expect: '', managed: true }];
+// --git local: the company works without GitHub (git.mode, read by the engine's local mode).
+if (gitMode === 'local' || c.git) c.git = { ...(c.git ?? {}), mode: gitMode || 'github' };
 const after = JSON.stringify(c);
 if (after !== before) fs.writeFileSync(file, JSON.stringify(c, null, 2) + '\n', { mode: 0o600 });
 process.stdout.write(after !== before ? '1' : '0');
@@ -875,8 +1006,8 @@ for u in "${units[@]}"; do
 done
 for _ in $(seq 60); do curl -fsS "$HQ_LOCAL/health" >/dev/null 2>&1 && break; sleep 0.5; done
 curl -fsS "$HQ_LOCAL/health" >/dev/null 2>&1 || die "hq לא עלה." "journalctl --user -u agent-company-hq -n 30"
-for _ in $(seq 20); do curl -fsS "http://127.0.0.1:$WEB_PORT/hq/health" >/dev/null 2>&1 && break; sleep 0.5; done
-curl -fsS "http://127.0.0.1:$WEB_PORT/hq/health" >/dev/null 2>&1 || die "Caddy לא מעביר ל-hq." "journalctl --user -u agent-company-web -n 30"
+for _ in $(seq 20); do curl -fsS "http://$web_local:$WEB_PORT/hq/health" >/dev/null 2>&1 && break; sleep 0.5; done
+curl -fsS "http://$web_local:$WEB_PORT/hq/health" >/dev/null 2>&1 || die "Caddy לא מעביר ל-hq." "journalctl --user -u agent-company-web -n 30"
 done_ "hq רץ (${units[*]})"
 # The browser answers as a worker's gateway asks it: an MCP initialize at the address in $bstate/mcp.json.
 mcp_init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"install","version":"1"}}}'
@@ -889,6 +1020,16 @@ curl -fsS -o /dev/null -X POST "http://127.0.0.1:$PLAYWRIGHT_MCP_PORT/mcp" -H 'c
   && curl -fsS "http://127.0.0.1:$CDP_PORT/json/version" >/dev/null 2>&1 \
   || die "הדפדפן לא עונה." "journalctl --user -u agent-company-chrome -u agent-company-playwright -n 30"
 done_ "הדפדפן עונה (CDP על $CDP_PORT, Playwright MCP על $PLAYWRIGHT_MCP_PORT)"
+
+# A hosted company: the owner accepted the hosted text on the website before its button (the same words, the same version),
+# so it goes into hq as the app's own consent would, and the app opens at "Almost ready". Once; it never changes anything else.
+if [ -n "$hosted" ] && [ "$(record_get consent_version)" = "$HOSTED_CONSENT_VERSION" ]; then
+  consent_lang="$(record_get consent_language)"; consent_lang="${consent_lang:-$language}"
+  curl -fsS -o /dev/null -X POST "$HQ_LOCAL/api/consent" -H "authorization: Bearer $(cat "$STATE/api-token")" -H 'content-type: application/json' \
+    -d "{\"accepted\":true,\"version\":\"$HOSTED_CONSENT_VERSION\",\"language\":\"$consent_lang\"}" \
+    || die "רישום ההסכמה ב-hq נכשל." "journalctl --user -u agent-company-hq -n 30"
+  done_ "ההסכמה נרשמה ב-hq ($HOSTED_CONSENT_VERSION)"
+fi
 
 if [ "$address" = funnel ]; then
   # On only when the same site both proxies to our Caddy and is open to Funnel.
@@ -910,22 +1051,33 @@ process.exit(on ? 0 : 1)' "$WEB_PORT"
 fi
 
 # hq's own warnings (an empty timezone until the setup conversation) stay out of the QR's way.
-pair_out="$(node "$ENGINE/packages/hq/src/main.ts" pair --qr 2>"$CONF/pair.err")" || die "קוד הצימוד לא נוצר:" "$(tail -3 "$CONF/pair.err")"
-rm -f "$CONF/pair.err"
-say "קוד צימוד לטלפון (תקף 10 דקות). סורקים במצלמה של הטלפון:"
-printf '%s\n' "$pair_out" | sed 's/^/  /'
-say "קוד חדש בכל זמן: ~/.local/bin/company pair"
+if [ -n "$hosted" ]; then
+  say "חברה מתארחת: אין QR כאן. הכניסה הראשונה מגיעה מהאתר, עם קוד מ-company pair --json."
+else
+  pair_out="$(node "$ENGINE/packages/hq/src/main.ts" pair --qr 2>"$CONF/pair.err")" || die "קוד הצימוד לא נוצר:" "$(tail -3 "$CONF/pair.err")"
+  rm -f "$CONF/pair.err"
+  say "קוד צימוד לטלפון (תקף 10 דקות). סורקים במצלמה של הטלפון:"
+  printf '%s\n' "$pair_out" | sed 's/^/  /'
+  say "קוד חדש בכל זמן: ~/.local/bin/company pair"
+fi
 
 # ── 8. verify ────────────────────────────────────────────────────────────────
 step 8 "בדיקה מבחוץ"
-if [ "$address" = tunnel ] || [ "$address" = domain ]; then
+ok_line="{\"ok\":true,\"origin\":$(json_str "$origin"),\"hosted\":$([ -n "$hosted" ] && echo true || echo false)}"
+if ((outside_check == 0)); then
+  done_ "‏--no-outside-check: בלי בדיקה דרך $origin. בתוך המכונה hq עונה דרך Caddy (http://$web_local:$WEB_PORT/hq/health)."
+  result "$ok_line"
+  return 0
+fi
+if [ "$address" = tunnel ] || [ "$address" = domain ] || [ "$address" = proxy ]; then
   for _ in $(seq 30); do curl -fsS "$origin/hq/health" >/dev/null 2>&1 && break; sleep 2; done
 fi
 if out="$(node "$ENGINE/scripts/verify-prod.mjs" 2>&1)"; then
   printf '%s\n' "$out" | sed 's/^/  /'
   printf '\n\033[1mהחברה מותקנת וזמינה ב-%s. סורקים את ה-QR, והמנהל מחכה לך באפליקציה.\033[0m\n' "$origin"
   # From this server the ts.net name may resolve inside the tailnet, so the check above need not cross Funnel.
-  [ "$address" = funnel ] && say "ב-Funnel הבדיקה רצה מהשרת עצמו. מהטלפון, עם Wi-Fi כבוי, פותחים $origin/pair?code=TEST כדי לראות שהכתובת נגישה מבחוץ."
+  [ "$address" != funnel ] || say "ב-Funnel הבדיקה רצה מהשרת עצמו. מהטלפון, עם Wi-Fi כבוי, פותחים $origin/pair?code=TEST כדי לראות שהכתובת נגישה מבחוץ."
+  result "$ok_line"
   return 0
 else
   printf '%s\n' "$out" | sed 's/^/  /'

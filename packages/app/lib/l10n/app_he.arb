@@ -1621,5 +1621,22 @@
   "hoursCount": "{count, plural, =1{שעה} =2{שעתיים} other{{count} שעות}}",
   "accountMenu": "הגדרות ומיון",
   "approvalRequest": "בקשת אישור",
-  "codeChangeN": "שינוי {n}"
+  "codeChangeN": "שינוי {n}",
+  "hostedConsentIntro": "העובדים פועלים בתוך המרחב של החברה שלך בשרת של Hive Code, עם חשבון ה-Claude שלך.",
+  "hostedConsentCommands": "הרצת פקודות וקריאה, שינוי או מחיקה של קבצים במרחב של החברה",
+  "hostedConsentClaude": "שימוש בחשבון ה-Claude שלך. צריכת הטוקנים גבוהה מהרגיל, והמכסה עלולה להיגמר מהר יותר",
+  "hostedConsentResponsible": "ידוע לי שהאחריות לכל פעולה של העובדים במרחב של החברה שלי ובחשבונות שלי היא שלי.",
+  "hostedTermsBody": "רישיון MIT. התוכנה מסופקת כמות שהיא, ללא אחריות. החברה רצה במרחב משלה בשרת של Hive Code, עם חשבון ה-Claude שלך. האחריות לכל פעולה של העובדים שם ובחשבונות שלך היא שלך. צריכת הטוקנים גבוהה ועלולה למצות את מכסת המנוי מהר מהרגיל.",
+  "claudeConnect": "חיבור Claude",
+  "claudeConnectHint": "נכנסים עם חשבון ה-Claude שלך (Pro או Max).",
+  "claudeConnectStep1": "1. פותחים את דף הכניסה של Claude, נכנסים ומאשרים.",
+  "claudeConnectOpen": "פתיחת דף הכניסה",
+  "claudeConnectStep2": "2. בסוף Claude מציג קוד. מעתיקים אותו ומדביקים כאן.",
+  "claudeConnectCode": "הקוד מ-Claude",
+  "claudeConnectSubmit": "חיבור",
+  "claudeConnectWorking": "בודק את הכניסה…",
+  "claudeConnectRetry": "זה לא הצליח. פותחים שוב את דף הכניסה ומדביקים את הקוד החדש.",
+  "claudeConnectError": "הכניסה ל-Claude לא התחילה. אפשר לנסות שוב.",
+  "claudeConnectTimeout": "Claude עוד לא מחובר.",
+  "claudeConnectAgain": "להתחיל מחדש"
 }

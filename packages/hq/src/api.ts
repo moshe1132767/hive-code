@@ -557,8 +557,11 @@ export function buildRoutes(hq: Hq): [string, RegExp, Handler][] {
     catch (e) { throw new HttpError(400, (e as Error).message); }
     return hq.accounts.view();
   });
-  route('POST', '/api/accounts/:name/login', async ({ params }) => {
-    try { return await hq.accounts.startLogin(decodeURIComponent(params[0]!)); }
+  // Answers { askId, url }: the link goes out as an hq ask and back to the caller, so the app's setup can walk him through it.
+  // `rebind: true` lets an open account (a hosted company's) end up on another Claude account.
+  route('POST', '/api/accounts/:name/login', async ({ params, body }) => {
+    const b = await body();
+    try { return await hq.accounts.startLogin(decodeURIComponent(params[0]!), undefined, 0, b.rebind === true); }
     catch (e) { throw new HttpError(400, (e as Error).message); }
   });
   route('POST', '/api/accounts/:name/verify', async ({ params }) => {
@@ -651,9 +654,9 @@ export async function startApi(hq: Hq, token: string, host: string, port: number
       }
       // The pairing link's page and the APK's key for this domain (pairing.ts): open, like /health.
       if (req.method === 'GET' && url.pathname === '/pair') {
-        const { status, html } = pairPage(req, url, hq.cfg.auth.appUrl, hq.cfg.appPackage, apkAvailable(hq.cfg.appReleaseDir));
+        const { status, html, location } = pairPage(req, url, hq.cfg.auth.appUrl, hq.cfg.appPackage, apkAvailable(hq.cfg.appReleaseDir));
         res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
-          'x-frame-options': 'DENY', 'x-robots-tag': 'noindex, nofollow' });
+          'x-frame-options': 'DENY', 'x-robots-tag': 'noindex, nofollow', ...(location ? { location } : {}) });
         return res.end(html);
       }
       if (req.method === 'GET' && url.pathname === '/.well-known/assetlinks.json') {

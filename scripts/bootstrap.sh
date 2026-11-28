@@ -9,6 +9,13 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/<owner>/<repo>/<ref>/scripts/bootstrap.sh | bash -s -- --version <ref> [options]
 #   options of this script: --user NAME; --repo and --version also choose the installer; the rest go to install.sh
+#
+# A hosted room (an LXD system container, one per customer, made by the hosting controller; no terminal anywhere):
+#   bootstrap.sh --from-tarball <release-hosted tarball> --prepare-only          the golden image, once per engine release
+#   bootstrap.sh --from-tarball <same> --address proxy --domain <host> --listen 0.0.0.0 --trusted-proxy <host proxy>/32 \
+#     --hosted --accept-full-access --claude-login app --git local --no-outside-check [--seed CODE --seed-url URL] [--language he]
+# With --from-tarball the installer is the tarball's own (checked against the SHA256SUMS next to it); packages already in
+# place skip apt; there is no Tailscale. The last line on stdout is install.sh's `HIVE_RESULT {json}`.
 set -euo pipefail
 
 REPO_DEFAULT='https://github.com/hivecode-app/hive-code.git'
@@ -19,13 +26,17 @@ usage() {
 bootstrap.sh [--user NAME] [--repo URL|PATH] [--version REF] [install.sh options]
   as root: packages, the browser's libraries, Tailscale, the user NAME (default hive, no sudo) with linger,
   then scripts/install.sh of the same repo and version as that user. As any other user: install.sh directly.
+  --from-tarball FILE: the installer and the engine from a release file (SHA256SUMS next to it).
+  --prepare-only, --address proxy, --hosted: no Tailscale (see install.sh --help).
 EOF
 }
 
 step() { printf '\n\033[1mהכנה %s/4 · %s\033[0m\n' "$1" "$2"; }
 say() { printf '  %s\n' "$*"; }
 done_() { printf '  ✓ %s\n' "$*"; }
-die() { printf '\n  ✗ %s\n' "$1" >&2; shift; for l in "$@"; do printf '    %s\n' "$l" >&2; done; exit 1; }
+# A failure before the installer runs still ends with the machine line the hosting controller reads (install.sh's format).
+die() { printf '\n  ✗ %s\n' "$1" >&2; local first="$1"; shift; for l in "$@"; do printf '    %s\n' "$l" >&2; done
+  printf 'HIVE_RESULT {"ok":false,"error":"%s"}\n' "$(printf '%s' "$first" | tr -d '"\\' | tr '\n\t' '  ')"; exit 1; }
 has_tty() { [ -r /dev/tty ] && [ -w /dev/tty ] && { : </dev/tty; } 2>/dev/null; }
 
 # The system libraries of the pinned Chromium, per distribution (playwright-core 1.63 install-deps: the same list,
@@ -38,8 +49,20 @@ browser_libs() { # id version
   esac
 }
 
-# The installer of the same repo and version: a local checkout, or the raw file on GitHub.
-fetch_installer() { # repo ref dest
+# The installer of the same repo and version: a local checkout, or the raw file on GitHub. With a release file, its own:
+# the tarball is checked against the SHA256SUMS next to it first, so the installer that runs is the release's.
+fetch_installer() { # repo ref dest [tarball]
+  if [ -n "${4:-}" ]; then
+    local dir file want
+    dir="$(cd "$(dirname "$4")" && pwd)"; file="$(basename "$4")"
+    want="$(awk -v f="$file" '$2 == f || $2 == "*" f { print $1; exit }' "$dir/SHA256SUMS" 2>/dev/null)"
+    [[ "$want" =~ ^[0-9a-f]{64}$ ]] || die "אין checksum ל-$file ב-$dir/SHA256SUMS."
+    [ "$(sha256sum "$dir/$file" | cut -c1-64)" = "$want" ] || die "ה-checksum של $file לא תואם ל-SHA256SUMS. לא מתקינה."
+    # The member by its listed name (GNU tar and bsdtar read globs differently): <top>/scripts/install.sh.
+    local member; member="$(tar -tzf "$dir/$file" 2>/dev/null | grep -m1 -E '^(\./)?[^/]+/scripts/install\.sh$' || true)"
+    [ -n "$member" ] && tar -xzf "$dir/$file" -O "$member" >"$3" 2>/dev/null && [ -s "$3" ] || die "אין scripts/install.sh ב-$file."
+    return
+  fi
   if [ -d "$1" ]; then cp "$1/scripts/install.sh" "$3"; return; fi
   local slug=""
   [[ "$1" =~ ^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$ ]] && slug="${BASH_REMATCH[2]}/${BASH_REMATCH[3]%.git}"
@@ -49,11 +72,13 @@ fetch_installer() { # repo ref dest
 }
 
 main() {
-  local user=hive repo="$REPO_DEFAULT" version="" address="" dry=0
+  local user=hive repo="$REPO_DEFAULT" version="" address="" dry=0 tarball="" prepare=0
   local pass=()
   while (($#)); do
     case "$1" in
       --user) user="${2:?}"; shift 2 ;;
+      --from-tarball) tarball="${2:?}"; shift 2 ;;
+      --prepare-only) prepare=1; pass+=(--prepare-only); shift ;;
       --repo) repo="${2:?}"; pass+=(--repo "$2"); shift 2 ;;
       --version) version="${2:?}"; pass+=(--version "$2"); shift 2 ;;
       --address) address="${2:?}"; pass+=(--address "$2"); shift 2 ;;
@@ -63,13 +88,18 @@ main() {
     esac
   done
   [[ "$user" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "‏--user: שם משתמש לא תקין."
+  if [ -n "$tarball" ]; then
+    [ -f "$tarball" ] || die "אין קובץ $tarball."
+    tarball="$(cd "$(dirname "$tarball")" && pwd)/$(basename "$tarball")"
+  fi
   installer="$(mktemp)"; trap 'rm -f "$installer"' EXIT
-  fetch_installer "$repo" "${version:-main}" "$installer"
+  fetch_installer "$repo" "${version:-main}" "$installer" "$tarball"
   chmod 644 "$installer"
 
   # Not root: this user is the company's user, and the installer does the rest.
   if [ "$(id -u)" -ne 0 ] || ((dry)); then
     ((dry == 0)) || say "הכנה (כ-root): חבילות, ספריות הדפדפן, Tailscale, המשתמש $user עם linger. אחר כך ההתקנה:"
+    [ -z "$tarball" ] || pass+=(--from-tarball "$tarball")
     bash -s -- "${pass[@]}" <"$installer"
     return
   fi
@@ -83,17 +113,28 @@ main() {
   export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
   # A new server often runs its first automatic update right now: wait for the lock instead of failing.
   local apt=(apt-get -o DPkg::Lock::Timeout=600 -y -q)
-  say "מעדכן את רשימת החבילות (בשרת חדש זה יכול לקחת כמה דקות)"
-  "${apt[@]}" update >/dev/null || die "apt-get update נכשל." "מריצים שוב את אותה פקודה בעוד כמה דקות."
-  "${apt[@]}" install git curl tar ca-certificates python3 poppler-utils ffmpeg >/dev/null \
-    || die "התקנת החבילות נכשלה." "מריצים שוב את אותה פקודה."
   local libs; libs="$(browser_libs "$id" "$ver")"
-  if [ -n "$libs" ]; then
-    # shellcheck disable=SC2086
-    "${apt[@]}" install $libs >/dev/null || die "התקנת ספריות הדפדפן נכשלה." "מריצים שוב את אותה פקודה."
-  else say "$id $ver לא ברשימת הספריות של הדפדפן: אם חסר משהו, ההתקנה תדפיס פקודה אחת להריץ."; fi
-  "${apt[@]}" install fonts-liberation fonts-noto-color-emoji fonts-culmus >/dev/null 2>&1 || true
-  done_ "git, curl, ספריות הדפדפן וגופנים (כולל עברית)"
+  local base=(git curl tar ca-certificates python3 poppler-utils ffmpeg) fonts=(fonts-liberation fonts-noto-color-emoji fonts-culmus)
+  # A copy of a prepared machine (a hosted room from its golden image) has every package already: no apt at all, so a
+  # new room is up in seconds and does not depend on the mirrors.
+  local missing_pkgs=()
+  # shellcheck disable=SC2086
+  for pk in "${base[@]}" $libs "${fonts[@]}"; do
+    [ "$(dpkg-query -W -f='${Status}' "$pk" 2>/dev/null)" = 'install ok installed' ] || missing_pkgs+=("$pk")
+  done
+  if ((${#missing_pkgs[@]} == 0)); then done_ "החבילות כבר מותקנות"
+  else
+    say "מעדכן את רשימת החבילות (בשרת חדש זה יכול לקחת כמה דקות)"
+    "${apt[@]}" update >/dev/null || die "apt-get update נכשל." "מריצים שוב את אותה פקודה בעוד כמה דקות."
+    "${apt[@]}" install "${base[@]}" >/dev/null \
+      || die "התקנת החבילות נכשלה." "מריצים שוב את אותה פקודה."
+    if [ -n "$libs" ]; then
+      # shellcheck disable=SC2086
+      "${apt[@]}" install $libs >/dev/null || die "התקנת ספריות הדפדפן נכשלה." "מריצים שוב את אותה פקודה."
+    else say "$id $ver לא ברשימת הספריות של הדפדפן: אם חסר משהו, ההתקנה תדפיס פקודה אחת להריץ."; fi
+    "${apt[@]}" install "${fonts[@]}" >/dev/null 2>&1 || true
+    done_ "git, curl, ספריות הדפדפן וגופנים (כולל עברית)"
+  fi
 
   # ── 2. the company's user ──────────────────────────────────────────────────
   step 2 "המשתמש של החברה"
@@ -107,7 +148,8 @@ main() {
 
   # ── 3. the address: Tailscale for Funnel (the default) ─────────────────────
   step 3 "כתובת לטלפון (Tailscale)"
-  if [ -n "$address" ] && [ "$address" != funnel ]; then done_ "‏--address $address: בלי Tailscale"
+  if ((prepare)); then done_ "‏--prepare-only: בלי Tailscale"
+  elif [ -n "$address" ] && [ "$address" != funnel ]; then done_ "‏--address $address: בלי Tailscale"
   else
     command -v tailscale >/dev/null || { say "מתקין את Tailscale"; curl -fsSL https://tailscale.com/install.sh | sh >/dev/null 2>&1 || die "התקנת Tailscale נכשלה." "מריצים שוב את אותה פקודה."; }
     if ! tailscale status >/dev/null 2>&1; then
@@ -127,13 +169,31 @@ main() {
   # ── 4. the installer, as the company's user ────────────────────────────────
   step 4 "ההתקנה, כמשתמש $user"
   say "מכאן ההתקנה הרגילה, 8 שלבים. היא שואלת כאן במסוף, ופותחת קישורים לאישור בדפדפן."
-  local q=""
+  # The release file, where the user can read it: a copy in its own cache, next to its SHA256SUMS.
+  if [ -n "$tarball" ]; then
+    local cache="/home/$user/.cache/agent-company-release"
+    if ! runuser -u "$user" -- test -r "$tarball" || ! runuser -u "$user" -- test -r "$(dirname "$tarball")/SHA256SUMS"; then
+      install -d -o "$user" -g "$user" -m 700 "$cache"
+      install -o "$user" -g "$user" -m 600 "$tarball" "$cache/$(basename "$tarball")"
+      install -o "$user" -g "$user" -m 600 "$(dirname "$tarball")/SHA256SUMS" "$cache/SHA256SUMS"
+      tarball="$cache/$(basename "$tarball")"
+    fi
+    pass+=(--from-tarball "$tarball")
+  fi
+  local q="" envs=()
   ((${#pass[@]} == 0)) || q="$(printf ' %q' "${pass[@]}")"
-  if runuser -l "$user" -c "cd ~ && bash -s --$q" <"$installer"; then
-    printf '\n\033[1mהשרת מוכן.\033[0m\n'
-    say "קוד צימוד חדש לטלפון, בכל זמן: su - $user -c '~/.local/bin/company pair'"
+  # A login shell starts with a clean environment: what the installer reads from its own (--help: env) goes along.
+  for v in INSTALL_MIN_MEM_GB HIVE_SEED_URL CLOUDFLARE_TUNNEL_TOKEN; do [ -z "${!v:-}" ] || envs+=("$v=${!v}"); done
+  local e=""; ((${#envs[@]} == 0)) || e="env$(printf ' %q' "${envs[@]}") "
+  if runuser -l "$user" -c "cd ~ && ${e}bash -s --$q" <"$installer"; then
+    # A machine run (a hosted room, a golden image) ends on install.sh's HIVE_RESULT line: nothing after it.
+    if ((prepare == 0)) && [[ " ${pass[*]} " != *" --hosted "* ]]; then
+      printf '\n\033[1mהשרת מוכן.\033[0m\n'
+      say "קוד צימוד חדש לטלפון, בכל זמן: su - $user -c '~/.local/bin/company pair'"
+    fi
   else
-    die "ההתקנה נעצרה (למעלה כתוב למה)." "מתקנים, ומריצים שוב את אותה פקודה: מה שכבר נעשה לא נעשה שוב."
+    printf '\n  ✗ %s\n    %s\n' "ההתקנה נעצרה (למעלה כתוב למה)." "מתקנים, ומריצים שוב את אותה פקודה: מה שכבר נעשה לא נעשה שוב." >&2
+    exit 1
   fi
 }
 

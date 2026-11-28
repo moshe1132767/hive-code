@@ -20,6 +20,9 @@ import { APP_PACKAGE } from './pairing.ts';
 export const DEFAULT_ETA_TIME_ZONE = 'Asia/Jerusalem';
 
 export interface HqConfig {
+  /** A hosted company (install.sh --address proxy): its own space on Hive Code's server, reached through the host's proxy.
+   *  It has its own consent text (onboarding.ts HOSTED_CONSENT_VERSION) and signs in to Claude from the app. */
+  hosted?: boolean;
   /** Temporary, owner-message-only Codex continuity. Off unless explicitly enabled. */
   codexLean?: boolean;
   codexModel?: string;

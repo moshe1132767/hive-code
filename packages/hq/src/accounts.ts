@@ -63,6 +63,12 @@ export function matchesExpect(email: string, expect: string): boolean {
   return x.includes('@') ? e === x : e.split('@')[0] === x;
 }
 
+/** An account with no `expect` (a hosted company: the customer connects whatever Claude account is theirs) is open until
+ *  its first verified sign-in, which binds it to that email (BOUND_KEY). A later sign-in as someone else is the wrong account,
+ *  unless the login was started to switch (startLogin's `rebind`). */
+export function openExpect(expect: string): boolean { return expect.trim() === '' || expect.trim() === '*'; }
+const BOUND_KEY = (name: string) => `accounts.bound.${name}`;
+
 export class AccountManager {
   private store: Store;
   private cfg: HqConfig;
@@ -70,7 +76,7 @@ export class AccountManager {
   private mailbox: Mailbox;
   private inbox: Inbox;
   private deps: Required<AccountDeps>;
-  private pending = new Map<string, { lp: LoginProcess; askId: string; timer: NodeJS.Timeout; tries: number }>();
+  private pending = new Map<string, { lp: LoginProcess; askId: string; url: string; timer: NodeJS.Timeout; tries: number; rebind: boolean }>();
   private moving = new Set<string>();
   private starting = new Set<string>();
 
@@ -401,15 +407,23 @@ export class AccountManager {
     // Only an account registered before this one: two rows that verify each other must not both turn wrong.
     const dup = this.duplicateOf({ name, account_uuid: p.accountUuid });
     const base = { email: p.email, org: p.org, plan: p.plan, account_uuid: p.accountUuid, verified_at: this.store.now() };
-    if (!matchesExpect(p.email, r.expect)) {
+    const open = openExpect(r.expect);
+    const bound = open ? this.store.getMeta(BOUND_KEY(name)) || '' : '';
+    if (open && bound && !matchesExpect(p.email, bound)) {
+      this.set(name, { ...base, health: 'wrong_account', note: `התחברת כ-${p.email}, והחברה מחוברת ל-${bound}. נסה שוב עם ${bound}.` });
+    } else if (!open && !matchesExpect(p.email, r.expect)) {
       this.set(name, { ...base, health: 'wrong_account', note: `התחברת כ-${p.email}, ביקשת ${r.expect}. נסה שוב.` });
     } else if (dup) {
       this.set(name, { ...base, health: 'wrong_account', note: `זה אותו חשבון כמו ${dup.label}. נסה שוב עם ${r.expect}.` });
     } else {
+      if (open && !bound) this.store.setMeta(BOUND_KEY(name), p.email.trim().toLowerCase());
       this.set(name, { ...base, health: 'ok', note: null });
     }
     return this.get(name)!;
   }
+
+  /** The email an open account is bound to by its first verified sign-in; null before it (or for an account with an expect). */
+  boundTo(name: string): string | null { return this.store.getMeta(BOUND_KEY(name)) || null; }
 
   // ── guided login ─────────────────────────────────────────────────────────
   /** Shared dirs as symlinks into ~/.claude; the account's own .credentials.json and .claude.json stay separate. */
@@ -426,13 +440,14 @@ export class AccountManager {
     }
   }
 
-  /** Start `claude auth login` for a managed account; the link reaches him as a (non-blocking) ask. */
-  async startLogin(name: string, why?: string, tries = 0): Promise<{ askId: string }> {
+  /** Start `claude auth login` for a managed account; the link reaches him as a (non-blocking) ask, and comes back here too,
+   *  for the app's own "Connect Claude" (setup). `rebind`: an open account may end up on another Claude account (a switch). */
+  async startLogin(name: string, why?: string, tries = 0, rebind = false): Promise<{ askId: string; url: string }> {
     const d = this.def(name);
     if (!d) throw new Error(`אין חשבון ${name}`);
     if (!d.managed) throw new Error('זו ההתחברות הגלובלית של Claude (~/.claude). לא מחליפים אותה (dir-0016).');
     const ex = this.pending.get(name);
-    if (ex) return { askId: ex.askId };
+    if (ex) { if (rebind) ex.rebind = true; return { askId: ex.askId, url: ex.url }; }
     if (this.starting.has(name)) throw new Error('ההתחברות כבר מתחילה');
     this.starting.add(name);
     let lp: LoginProcess, url: string;
@@ -447,11 +462,16 @@ export class AccountManager {
     const askId = `account-login-${name}-${randomUUID().slice(0, 8)}`;
     const timer = setTimeout(() => this.cancelLogin(name, 'פג תוקף'), LOGIN_TTL_MS);
     timer.unref();
-    this.pending.set(name, { lp, askId, timer, tries });
+    this.pending.set(name, { lp, askId, url, timer, tries, rebind });
     this.set(name, { note: why ?? 'מחכה להתחברות' });
+    // An open account (a hosted company) has no other login to be confused with: whatever Claude account is the owner's.
+    const bound = openExpect(d.expect) && !rebind ? this.boundTo(name) : null;
+    const how = !openExpect(d.expect)
+      ? `1. פותחים את הקישור (רצוי בחלון פרטי, כדי לא להתחבר בטעות כ-${this.get(this.primary)?.email ?? this.primary}) ומתחברים כ-${d.expect}.`
+      : bound ? `1. פותחים את הקישור ומתחברים לחשבון Claude שהחברה מחוברת אליו, ${bound}.` : '1. פותחים את הקישור ומתחברים לחשבון Claude שלך.';
     this.mailbox.ask({ msg_id: askId, from: 'hq', blocking: false, question: [
       why ?? `חיבור החשבון ${d.label} לחברה, מתי שנוח לך.`,
-      `1. פותחים את הקישור (רצוי בחלון פרטי, כדי לא להתחבר בטעות כ-${this.get(this.primary)?.email ?? this.primary}) ומתחברים כ-${d.expect}.`,
+      how,
       '2. בסוף מופיע קוד. מדביקים אותו כאן כתשובה.',
       url,
     ].join('\n') });
@@ -460,7 +480,7 @@ export class AccountManager {
       // Exited before he answered (killed, crashed): close the ask so no stale link waits for him.
       if (p?.lp === lp && code !== 0) this.cancelLogin(name, 'תהליך ההתחברות נעצר');
     }, () => {});
-    return { askId };
+    return { askId, url };
   }
 
   cancelLogin(name: string, why: string): void {
@@ -484,11 +504,13 @@ export class AccountManager {
     if (code !== 0) {
       p.lp.kill();
       this.set(name, { note: 'הקוד לא התקבל' });
-      if (p.tries < 2) await this.startLogin(name, `הקוד לא התקבל. נסה שוב לחבר את ${this.get(name)?.label ?? name}.`, p.tries + 1);
+      if (p.tries < 2) await this.startLogin(name, `הקוד לא התקבל. נסה שוב לחבר את ${this.get(name)?.label ?? name}.`, p.tries + 1, p.rebind);
       return;
     }
+    // A switch: the new sign-in is the account from now on (verify binds it again).
+    if (p.rebind && openExpect(this.def(name)?.expect ?? '')) this.store.setMeta(BOUND_KEY(name), '');
     const r = await this.verify(name);
-    if (r.health !== 'ok' && p.tries < 2) await this.startLogin(name, r.note ?? undefined, p.tries + 1);
+    if (r.health !== 'ok' && p.tries < 2) await this.startLogin(name, r.note ?? undefined, p.tries + 1, p.rebind);
     else if (r.health === 'ok') this.store.emit('account.connected', null, { name, email: r.email });
   }
 

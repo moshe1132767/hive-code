@@ -161,3 +161,7 @@ String defaultHqUrl() {
 /// A pairing code that came in the link: `?pair=XXXX-XXXX` (settings → devices, and hq's pairing page
 /// on its way to the web app).
 String? pairCodeFromUrl() => kIsWeb ? Uri.base.queryParameters['pair'] : null;
+
+/// `&auto=1` next to it: a hosted company's first entry, sent from the website through hq's `/pair?…&auto=1`. The sign-in
+/// screen pairs with the code at once, without a tap and without asking for a passkey first.
+bool autoPairFromUrl() => kIsWeb && Uri.base.queryParameters['auto'] == '1' && (pairCodeFromUrl()?.trim().isNotEmpty ?? false);

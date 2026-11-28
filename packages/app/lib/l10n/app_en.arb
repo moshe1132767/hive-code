@@ -3475,5 +3475,22 @@
   "accountMenu": "Settings and sort",
   "approvalRequest": "Approval request",
   "codeChangeN": "Change {n}",
-  "@codeChangeN": {"placeholders": {"n": {"type": "int"}}}
+  "@codeChangeN": {"placeholders": {"n": {"type": "int"}}},
+  "hostedConsentIntro": "Workers act inside your company's own space on Hive Code's server, with your Claude account.",
+  "hostedConsentCommands": "Run commands and read, change or delete files in your company's space",
+  "hostedConsentClaude": "Use your own Claude account. Token usage is higher than usual, and your plan limit may run out sooner",
+  "hostedConsentResponsible": "I understand that I'm responsible for everything workers do in my company's space and with my accounts.",
+  "hostedTermsBody": "MIT License. This software is provided as is, without warranty. Your company runs in its own space on Hive Code's server and uses your own Claude account. You are responsible for everything workers do there and with your accounts. Token usage is high and may exhaust your plan sooner.",
+  "claudeConnect": "Connect Claude",
+  "claudeConnectHint": "Sign in with your own Claude account (Pro or Max).",
+  "claudeConnectStep1": "1. Open Claude's sign-in page, sign in and approve.",
+  "claudeConnectOpen": "Open the sign-in page",
+  "claudeConnectStep2": "2. Claude then shows a code. Copy it and paste it here.",
+  "claudeConnectCode": "Code from Claude",
+  "claudeConnectSubmit": "Connect",
+  "claudeConnectWorking": "Checking the sign-in…",
+  "claudeConnectRetry": "That didn't work. Open the sign-in page again and paste the new code.",
+  "claudeConnectError": "The Claude sign-in didn't start. Try again.",
+  "claudeConnectTimeout": "Claude isn't connected yet.",
+  "claudeConnectAgain": "Start again"
 }

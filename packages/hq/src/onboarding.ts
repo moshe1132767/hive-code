@@ -12,12 +12,16 @@ import { AuthError } from './auth.ts';
 import { sufficientUntil } from './usage.ts';
 
 export const CONSENT_VERSION = '2026-11-04';
+/** A hosted company (install.sh --address proxy) runs in its own space on Hive Code's server, not on the owner's: its own
+ *  text (scripts/install.sh consent_text_hosted, the app's hostedConsent* strings) and version. */
+export const HOSTED_CONSENT_VERSION = 'hosted-2026-11-28';
+export function consentVersion(cfg: Pick<HqConfig, 'hosted'>): string { return cfg.hosted ? HOSTED_CONSENT_VERSION : CONSENT_VERSION; }
 export function setupPending(companyDir: string): boolean {
   try { return parse(readFileSync(join(companyDir, 'org.yaml'), 'utf8'))?.setup === 'pending'; }
   catch { return false; }
 }
 export function hasConsent(store: Store): boolean {
-  return !!store.db.prepare('SELECT 1 FROM consents WHERE version = ? LIMIT 1').get(CONSENT_VERSION);
+  return !!store.db.prepare('SELECT 1 FROM consents WHERE version IN (?, ?) LIMIT 1').get(CONSENT_VERSION, HOSTED_CONSENT_VERSION);
 }
 export function setupMayRun(store: Store, dir: string): boolean {
   return !setupPending(dir) || (hasConsent(store) && store.getMeta('setup.started') === '1');
@@ -43,6 +47,23 @@ export async function connectionStatus(service: string, run: SetupCommand = setu
     if (service === 'github') { await run('gh', ['api', 'user', '--jq', '.login']); return true; }
     throw new Error('invalid service');
   } catch { return false; }
+}
+/**
+ * Claude, as the shifts will run it: the account hq places a new run on (accounts.ts pick). A managed account counts once
+ * its sign-in is verified; the CLI's own ~/.claude login by `claude auth status`. With managed accounts only and none
+ * verified yet (a hosted company before "Connect Claude"), `account` is the one to sign in: the pinned one, else the first.
+ */
+export async function claudeStatus(hq: Pick<Hq, 'cfg' | 'accounts' | 'setupCommand'>): Promise<{ connected: boolean; account: string | null; managed: boolean }> {
+  const pick = hq.accounts.pick();
+  if (pick?.config_dir) return { connected: true, account: pick.name, managed: true };
+  const global = hq.cfg.accounts.find(a => !a.managed);
+  if (global) return { connected: await connectionStatus('claude', hq.setupCommand), account: global.name, managed: false };
+  const managed = hq.cfg.accounts.filter(a => a.managed);
+  const want = managed.find(a => a.name === hq.accounts.pinned()) ?? managed[0];
+  return { connected: false, account: want?.name ?? null, managed: true };
+}
+export async function serviceReady(hq: Pick<Hq, 'cfg' | 'accounts' | 'setupCommand'>, service: string): Promise<boolean> {
+  return service === 'claude' ? (await claudeStatus(hq)).connected : connectionStatus(service, hq.setupCommand);
 }
 export async function repositories(page: number, run: SetupCommand = setupCommand) {
   if (!Number.isInteger(page) || page < 1 || page > 1000) throw new AuthError(400, 'invalid page');
@@ -94,11 +115,12 @@ function workSettingsResponse(settings: WorkSettings) {
 type Context = { body: () => Promise<Record<string, unknown>>; caller: Caller; url: URL };
 type Route = (method: string, path: string, handler: (ctx: Context) => unknown | Promise<unknown>) => unknown;
 export function onboardingRoutes(hq: Hq, route: Route): void {
-  route('GET', '/api/setup', () => ({ pending: setupPending(hq.cfg.companyDir), consent: hasConsent(hq.store), version: CONSENT_VERSION,
+  route('GET', '/api/setup', () => ({ pending: setupPending(hq.cfg.companyDir), consent: hasConsent(hq.store), version: consentVersion(hq.cfg),
+    hosted: hq.cfg.hosted === true,
     started: hq.store.getMeta('setup.started') === '1', selected: JSON.parse(hq.store.getMeta('setup.selected') || '[]'), manager: hq.cfg.managerId }));
   route('POST', '/api/consent', async ({ body, caller }) => {
     const b = await body();
-    if (b.accepted !== true || b.version !== CONSENT_VERSION || !['en', 'he'].includes(String(b.language))) throw new AuthError(400, 'invalid consent');
+    if (b.accepted !== true || b.version !== consentVersion(hq.cfg) || !['en', 'he'].includes(String(b.language))) throw new AuthError(400, 'invalid consent');
     const device = caller.kind === 'device' ? caller.id : 'terminal';
     if (setupPending(hq.cfg.companyDir)) {
       const file = join(hq.cfg.companyDir, 'org.yaml');
@@ -107,12 +129,14 @@ export function onboardingRoutes(hq: Hq, route: Route): void {
       writeFileSync(`${file}.consent-tmp`, doc.toString(), { mode: 0o600 });
       renameSync(`${file}.consent-tmp`, file);
     }
-    hq.store.db.prepare('INSERT OR IGNORE INTO consents(version,device,language,accepted_at) VALUES(?,?,?,?)').run(CONSENT_VERSION, device, b.language, hq.store.now());
-    return { consent: true, version: CONSENT_VERSION };
+    hq.store.db.prepare('INSERT OR IGNORE INTO consents(version,device,language,accepted_at) VALUES(?,?,?,?)').run(consentVersion(hq.cfg), device, b.language, hq.store.now());
+    return { consent: true, version: consentVersion(hq.cfg) };
   });
   route('POST', '/api/setup/check', async ({ body }) => {
     const { service } = await body();
     if (!['claude', 'github'].includes(String(service))) throw new AuthError(400, 'invalid service');
+    // Claude also says which account to connect, for the app's "Connect Claude" (a managed one signs in from the app).
+    if (service === 'claude') return { service, ...(await claudeStatus(hq)) };
     return { service, connected: await connectionStatus(String(service), hq.setupCommand) };
   });
   route('GET', '/api/setup/repos', async ({ url }) => {
@@ -137,7 +161,7 @@ export function onboardingRoutes(hq: Hq, route: Route): void {
     if (!setupPending(hq.cfg.companyDir)) return { started: true, manager: hq.cfg.managerId };
     if (!hasConsent(hq.store) || !JSON.parse(hq.store.getMeta('setup.selected') || '[]').length) throw new AuthError(403, 'consent and projects required');
     if (hq.store.getMeta('setup.started') !== '1') {
-      const ready = await Promise.all(['claude', 'github'].map(service => connectionStatus(service, hq.setupCommand)));
+      const ready = await Promise.all(['claude', 'github'].map(service => serviceReady(hq, service)));
       if (ready.some(v => !v)) throw new AuthError(409, 'connections required');
     }
     // Idempotent mailbox ID and state survive retries and process restarts.

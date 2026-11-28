@@ -60,14 +60,20 @@ export function apkAvailable(appReleaseDir: string | null): boolean {
   try { return existsSync(join(appReleaseDir, 'agent-company.apk')); } catch { return false; }
 }
 
-/** GET /pair: the HTML page, and its status. `apk`: the server has the app to download, for a phone without it. */
-export function pairPage(req: IncomingMessage, url: URL, appUrl: string | null, pkg = APP_PACKAGE, apk = false): { status: number; html: string } {
+/** GET /pair: the HTML page, and its status. `apk`: the server has the app to download, for a phone without it.
+ *  `&auto=1` (a hosted company's first entry, straight from the website): no page, a redirect into the web app, which
+ *  redeems the code at once (`?pair=<code>&auto=1`). The code is still spent only by the app, never by this page. */
+export function pairPage(req: IncomingMessage, url: URL, appUrl: string | null, pkg = APP_PACKAGE, apk = false): { status: number; html: string; location?: string } {
   const raw = (url.searchParams.get('code') ?? '').trim();
   const code = CODE.test(raw) ? raw.toUpperCase() : null;
   const origin = publicOrigin(req, appUrl);
   if (!code || !origin) return { status: 400, html: page(null, null, null, null, false) };
   const link = `${origin}/pair?code=${encodeURIComponent(code)}`;
   const web = `${appUrl ?? `${origin}/`}?pair=${encodeURIComponent(code)}`;
+  if (url.searchParams.get('auto') === '1') {
+    const location = `${web}&auto=1`;
+    return { status: 302, location, html: `<!doctype html><meta charset="utf-8"><a href="${esc(location)}">${esc(location)}</a>\n` };
+  }
   const intent = `intent://pair?url=${encodeURIComponent(link)}#Intent;scheme=${APP_SCHEME};package=${pkg};`
     + `S.browser_fallback_url=${encodeURIComponent(web)};end`;
   const android = /Android/i.test(String(req.headers['user-agent'] ?? ''));
