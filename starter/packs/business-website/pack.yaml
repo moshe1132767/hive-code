@@ -1,0 +1,36 @@
+# A ready-made company: a website for a small business, live by the end of the first week.
+# The format: ../README.md. The website shows this pack's card; the names and titles come from there.
+version: 1
+id: business-website
+summary: A website for a small business, built from a tested template and live on GitHub Pages in the first week
+tested:                       # the date of the last full run on a real server; empty until it passed one
+
+manager:
+  personality: calm-organized
+
+teams:
+  - key: website
+    symbol: web
+    personality: practical-direct
+    repo: new                 # a new private repository from template/website/
+    skills: [business-website]
+
+first_week:
+  - team: website
+    task: Ask the owner about the business in up to five short cards, and write the site's content plan in docs/content.md
+    done_when: The plan is merged after review, and every fact in it came from the owner
+  - team: website
+    task: Build the home page from the template, in the owner's language, with the business's name, what it offers and one clear action
+    done_when: Merged, with phone and desktop screenshots in the pull request
+  - team: website
+    task: Add the services and about sections, from the content plan only
+    done_when: Merged, with screenshots, and nothing on the page that the owner did not say
+  - team: website
+    task: Add the contact section with the details the owner approved for publishing, and the accessibility statement page
+    done_when: Merged, and every contact link was tried in the browser
+  - team: website
+    task: Search basics and a last pass on speed and accessibility
+    done_when: Merged, the tests pass, and every image is under 200 KB
+  - team: website
+    task: Go live on GitHub Pages, after the owner's GO
+    done_when: The site answers at its address, and the owner has the link

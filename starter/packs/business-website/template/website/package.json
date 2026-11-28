@@ -1,0 +1,14 @@
+{
+  "name": "business-website",
+  "private": true,
+  "type": "module",
+  "description": "A small business's website: plain HTML and CSS, published on GitHub Pages",
+  "scripts": {
+    "test": "node --test tests/site.test.mjs",
+    "preview": "node tools/serve.mjs",
+    "build": "node tools/build.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

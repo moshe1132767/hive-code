@@ -15,7 +15,8 @@
 #      with no release and a branch come as the tree of the commit (git archive, no .git), without the web app
 #   4. Claude Code at the version the engine pins (scripts/install-claude.sh), `claude auth login`, canary
 #   5. the company from starter/ in COMPANY_HOME, a local git repo; with --seed, the description written on the website
-#      (scripts/seed-apply.mjs: company/brief.txt and the owner's fields, `setup: pending` stays)
+#      (scripts/seed-apply.mjs: company/brief.txt and the owner's fields, `setup: pending` stays), and a ready-made
+#      company from starter/packs/ when one was chosen there (in pack/, out of git)
 #   6. the public address: Caddy (own domain), Cloudflare Tunnel, or Tailscale Funnel; all of them go
 #      through a user Caddy on 127.0.0.1:7480 that serves hq under /hq, /pair and assetlinks.json
 #   7. hq.config.json, linger, the units, hq up; a pairing code and its QR in the terminal
@@ -581,6 +582,7 @@ seed_apply() { # COMPANY_HOME [--existing]
     11) say "שיחת ההקמה כבר התחילה, אז התיאור מהאתר לא נקלט." ;;
     3) say "הקוד מהאתר לא נמצא, פג או כבר נוצל. יוצרים קוד חדש באתר ומריצים שוב את אותה פקודה, לפני שפותחים את האפליקציה." ;;
     4) say "האתר לא ענה. מריצים שוב את אותה פקודה לפני שפותחים את האפליקציה, וההתקנה תנסה שוב." ;;
+    7) say "החברה המוכנה שנבחרה באתר לא קיימת בגרסה הזו של המנוע. ממשיכה בלי, והמנהל ישאל את השאלות הרגילות." ;;
     *) say "התיאור מהאתר לא נקלט ($(tail -1 "$CONF/seed.out")). ממשיכה בלי, והמנהל ישאל את השאלות הרגילות." ;;
   esac
   rm -f "$CONF/seed.out"
@@ -603,6 +605,8 @@ else
   echo '.worktrees/' >>"$part/.git/info/exclude"
   # The website's description stays out of git: the setup deletes it once the approved lines are written.
   echo 'company/brief.txt' >>"$part/.git/info/exclude"
+  # A ready-made company (a code for one from the website): the engine's own files, deleted at the setup commit.
+  echo 'pack/' >>"$part/.git/info/exclude"
   git -C "$part" add -A
   ident=()
   git -C "$part" config user.name >/dev/null || ident+=(-c "user.name=$(id -un)")
