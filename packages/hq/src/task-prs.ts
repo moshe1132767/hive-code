@@ -2,6 +2,7 @@
 import type { Store } from './store.ts';
 import { outputOf } from './merged.ts';
 import { readCharter, repoOfWorktree } from './workspace.ts';
+import { prRef } from './pr-url.ts';
 
 // The final command must create the PR. Argument substitutions do not change top-level boundaries.
 // Decode quoting before looking at command boundaries; an example in an echo is never an invocation.
@@ -121,11 +122,13 @@ export function recordTaskPr(store: Store, task: number | null, identity: string
     const urls = recordedTaskPrs(store, task);
     if (urls.includes(url)) return false;
     store.setMeta(`task-pr-links:${task}`, JSON.stringify([...urls, url]));
-    const repo = new URL(url).pathname.split('/').slice(1, 3).join('/');
+    // GitHub's link, or the local forge's (pr-url.ts): the repo and the number, never the query after it.
+    const ref = prRef(url);
+    const repo = ref?.repo ?? new URL(url).pathname.split('/').slice(1, 3).join('/');
     // The legacy numeric reference is also used by deploy clearing: a follow-up must never replace it.
     const expectedRepo = row.project ? repoOfWorktree(readCharter(companyDir, row.project), row.worktree) : null;
     if (!row.pr && expectedRepo?.toLowerCase() === repo.toLowerCase()) {
-      store.db.prepare('UPDATE tasks SET pr = ?, updated_at = ? WHERE id = ?').run(url.split('/').pop()!, store.now(), task);
+      store.db.prepare('UPDATE tasks SET pr = ?, updated_at = ? WHERE id = ?').run(String(ref?.number ?? url.split('/').pop()!), store.now(), task);
     }
     store.emit('task.pr', identity, { id: task, url });
     return true;

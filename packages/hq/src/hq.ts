@@ -14,7 +14,7 @@ import { Artifacts } from './artifacts.ts';
 import { ownerCompletions } from './owner-completions.ts';
 import { Conversations } from './conversations.ts';
 import { AwaitingBoard, DEPLOY_STUCK_MS } from './awaiting.ts';
-import { LIVE_EVERY_MS, LiveWatch, type LiveGit, type LiveRun } from './live.ts';
+import { LIVE_EVERY_MS, LiveWatch, ghLiveGit, type LiveGit, type LiveRun } from './live.ts';
 import { recordedTaskPrs } from './task-prs.ts';
 import { Estimates } from './estimates.ts';
 import { Access, type JobRunner } from './access.ts';
@@ -24,7 +24,7 @@ import { Mailbox, noForeignInjector, type ForeignInjector } from './mailbox.ts';
 import { Uploads } from './uploads.ts';
 import { AppReleases } from './app-release.ts';
 import { Scheduler } from './scheduler.ts';
-import { Night, type IssueSource } from './night.ts';
+import { Night, ghIssues, type IssueSource } from './night.ts';
 import { Watchdog } from './watchdog.ts';
 import { Rotator } from './rotation.ts';
 import { ProbeRunner } from './probes.ts';
@@ -46,7 +46,8 @@ import { StallWatch, type OpenFilesReader } from './stall-watch.ts';
 import { ErrorWatch } from './error-watch.ts';
 import { startApi, loadOrCreateToken, health, type ApiServer } from './api.ts';
 import { Auth } from './auth.ts';
-import { Ingest, startIngestSocket, type Ticketer } from './ingest.ts';
+import { Ingest, ghTicketer, startIngestSocket, type Ticketer } from './ingest.ts';
+import { Forge, isLocalRepo, type CheckRunner, type GitRun } from './forge.ts';
 import { AccountManager, type AccountDeps } from './accounts.ts';
 import { TabHandoffs } from './tab/handoffs.ts';
 import { CdpTabBrowser, type TabBrowser } from './tab/browser.ts';
@@ -92,6 +93,9 @@ export interface HqDeps {
   /** What production runs (live.ts): GitHub, and the charters' `live:` commands. */
   liveGit?: LiveGit;
   liveRun?: LiveRun;
+  /** A company with no GitHub (forge.ts): its git runner and the runner of its checks. */
+  forgeGit?: GitRun;
+  forgeCheck?: CheckRunner;
   now?: () => number;
 }
 
@@ -143,6 +147,8 @@ export class Hq {
   /** The usage card's events, kept in memory (usage.ts, task 1505): GET /api/home never reads the log. */
   readonly usageFeed: UsageFeed;
   readonly memoryFiles: MemoryFiles;
+  /** The forge of a company with no GitHub (git.mode local): PRs, reviews, checks and tickets kept by hq. */
+  readonly forge: Forge;
   readonly stallWatch: StallWatch;
   readonly errorWatch: ErrorWatch;
   readonly pressureWatch: PressureWatch;
@@ -170,6 +176,7 @@ export class Hq {
     this.store.ensureToggle('codex/lean', cfg.codexLean ?? false, 'Codex זמני: רק פניות שלך, עובד פעיל אחד בכל רגע');
     cfg.codexLean = this.store.toggle('codex/lean');
     this.inbox = new Inbox(this.store);
+    this.forge = new Forge(this.store, cfg, { git: deps.forgeGit, check: deps.forgeCheck });
     this.auth = new Auth(this.store, cfg.auth);
     this.nodes = new Nodes(cfg.nodes, cfg.stateDir, deps.ssh);
     // A node's switch, on by default: off, nothing new starts there (what runs there finishes there).
@@ -185,7 +192,10 @@ export class Hq {
     this.scheduler = new Scheduler(this.store, cfg, this.shifts, this.mailbox);
     this.scheduler.nodes = this.nodes;
     this.scheduler.pollNode = (n) => this.pollNode(n);
-    this.night = new Night(this.store, cfg, this.scheduler, this.mailbox, this.inbox, deps.issues);
+    // A `local/<name>` repo's tickets are the forge's; any other repo's are GitHub issues, as always.
+    const forge = this.forge;
+    this.night = new Night(this.store, cfg, this.scheduler, this.mailbox, this.inbox, deps.issues
+      ?? ((repo) => (isLocalRepo(repo) ? Promise.resolve(forge.issueList(repo, 'open').map(({ number, title, body, labels, createdAt }) => ({ number, title, body, labels, createdAt }))) : ghIssues(repo))));
     this.accounts = new AccountManager(this.store, cfg, this.shifts, this.mailbox, this.inbox, deps.accounts);
     this.codexQuota = new CodexQuota(this.store, cfg, deps.codexLimits);
     this.scheduler.codexBlocked = () => this.codexQuota.blocked();
@@ -202,7 +212,8 @@ export class Hq {
     this.auth.onRevoke((ids) => { for (const id of ids) this.pusher.unregisterFcm(id); });
     // The CDP connection is opened on first use, so an hq with no handoff never touches Chrome.
     this.tab = new TabHandoffs(this.store, this.inbox, this.mailbox, cfg.tab, deps.tabBrowser ?? new CdpTabBrowser(cfg.tab.cdpUrl, tabLog));
-    this.ingest = new Ingest(this, deps.ticketer);
+    this.ingest = new Ingest(this, deps.ticketer
+      ?? ((repo, title, body, labels) => (isLocalRepo(repo) ? Promise.resolve(forge.issueCreate(repo, { title, body, labels, author: null }).url) : ghTicketer(repo, title, body, labels))));
     this.usageFeed = new UsageFeed(this.store);
     this.freezeWatch = new FreezeWatch(join(cfg.stateDir, 'freeze.json'));
     this.home = new Home(this);
@@ -237,8 +248,9 @@ export class Hq {
     this.awaiting.defaultRepoOf = (project) => readCharter(this.cfg.companyDir, project)?.checkouts[0]?.repo ?? null;
     this.awaiting.checkoutsOf = (project) => (readCharter(this.cfg.companyDir, project)?.checkouts ?? []).map((c) => ({ name: c.name, repo: c.repo }));
     this.awaiting.prLinksOf = (id) => recordedTaskPrs(this.store, id);
+    this.awaiting.prUrl = (repo, n) => (isLocalRepo(repo) ? this.forge.prUrl(repo, n) : `https://github.com/${repo}/pull/${n}`);
     this.live = new LiveWatch(this.store, this.awaiting, (project) => readCharter(this.cfg.companyDir, project)?.live ?? [],
-      { git: deps.liveGit, run: deps.liveRun, companyDir: this.cfg.companyDir });
+      { git: deps.liveGit ?? this.routedLiveGit(), run: deps.liveRun, companyDir: this.cfg.companyDir });
     this.awaiting.openerOf = (t) => [openedBy(t), t.project ? projectLead(this.store, t.project) : null, this.cfg.managerId]
       .find((id): id is string => !!id && id !== OWNER && !!getIdentity(this.store, id)?.active && !this.mailbox.taskClosed(id)) ?? null;
     // #219: "נכשל" on a task's card reaches the opener at once, with no details: if he has any, he writes them in
@@ -390,7 +402,23 @@ export class Hq {
     this.timers.push(t);
   }
 
+  /** live.ts's git: the forge for a `local/<name>` repo, GitHub for any other. */
+  private routedLiveGit(): LiveGit {
+    const local = this.forge.liveGit();
+    return {
+      pr: (repo, n) => (isLocalRepo(repo) ? local.pr(repo, n) : ghLiveGit.pr(repo, n)),
+      contains: (repo, a, b) => (isLocalRepo(repo) ? local.contains(repo, a, b) : ghLiveGit.contains(repo, a, b)),
+    };
+  }
+
   async start(opts: { listen?: boolean; timers?: boolean } = {}): Promise<void> {
+    // A company with no GitHub: its contract's forge and the workspace exist before setup or any shift needs them.
+    if (this.cfg.git.mode === 'local') {
+      await this.forge.ensure().catch((e) => {
+        console.error(`[hq] forge: ${(e as Error).message}`);
+        this.store.emit('forge.ensure_failed', null, { error: String((e as Error).message).slice(0, 500) });
+      });
+    }
     if (this.cfg.codexLean && this.store.getMeta('codex.lean_active') !== '1') this.store.setMeta('codex.lean_since', String(this.store.now()));
     this.store.setMeta('codex.lean_active', this.cfg.codexLean ? '1' : '0');
     // The company's own probe kinds (probe-kit.ts), before the charters are read: a probe of a kind not loaded is unsupported, and told.

@@ -230,6 +230,20 @@ Only after "Set up". The examples to copy are in `examples/` in the company dire
 9. **Start:** hq reads `org.yaml` only at startup. `systemctl --user restart agent-company-hq`. Shifts survive a restart. Make sure the new teams appear on the board in the app.
 10. **Introductions:** `tell` every team lead, a line or two: who they are, which project, and what the owner said about it. With a brief, add the draft's first-week items of that team, as suggestions. The message wakes them.
 
+## A company with no GitHub
+
+When the system prompt says this company has no GitHub (a hosted company: `setup_repositories` is `[local/workspace]`), the questions and the files are the same, except for what GitHub did. **Never mention GitHub to the owner**, not even to say it is not needed.
+
+- **The first launch:** the app checked only Claude and showed no repository picker. `setup_repositories` holds the workspace, `local/workspace`, a local repository whose checkout is `~/projects/workspace` (`company repo list`).
+- **Question 2, projects:** there is nothing to discover. Every draft team that needs a repository gets the workspace as its project; with no brief, one project team does. Propose no other repository. If the owner asks for one, `company repo create <name> --description "<one line>"` makes it (checkout `~/projects/<name>`), and it is a project of its own.
+- **Discovery from the repo:** the workspace is new and empty. Its checkout is already there, and `.worktrees/` is already excluded. No commands to discover: `commands: {}`, `ci: none`, and a deviation with `reason: "A new local workspace; the review is the gate"`. When a team adds code with tests, it adds `commands` and `ci` to its charter through a PR.
+- **The charter:** `repo: local/workspace`, `checkouts: [{ name: workspace, path: ~/projects/workspace, default_branch: main, repo: local/workspace }]`, `ci: none`, no `ci_check`.
+- **Question 3, production:** "It has no production" is the proposed answer for the workspace. No monitoring team without production.
+- **Question 6:** skip it: a hosted company has nothing to import.
+- **Step 8 (the backup):** skip it entirely. No card, no GitHub. The company's contract is already kept in hq's own repository (`local/company`), with a daily backup on the server. The approval card's options are "Set up" and "Change something".
+- **Step 7 (the commit):** the same command. hq pushes that commit to `local/company` when it restarts in step 9. From then on, a contract change is a PR in `local/company` (a worktree of `$COMPANY_HOME`, `company pr create`), and once merged hq brings it into `$COMPANY_HOME` by itself.
+- **The demo:** a document or a small change in the workspace (for example, the first-week item of one team), with `company pr create`, an independent review, and the owner's approval. The link you send the owner opens the change itself.
+
 ## The demo
 
 Right after setup, without asking again: a small, real task that shows the whole cycle (team, branch, PR, review, CI, merge) on the first day.

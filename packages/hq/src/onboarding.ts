@@ -10,6 +10,21 @@ import type { HqConfig } from './config.ts';
 import type { Caller } from './auth.ts';
 import { AuthError } from './auth.ts';
 import { sufficientUntil } from './usage.ts';
+import { COMPANY_REPO, LOCAL_OWNER, WORKSPACE } from './forge.ts';
+
+/** A company with no GitHub (git.mode local, forge.ts): no GitHub check, no repo picker; its repos are the forge's. */
+const localGit = (hq: Hq) => hq.cfg.git.mode === 'local';
+/** The services setup waits for: Claude, and GitHub unless the company has none. */
+const services = (hq: Hq) => (localGit(hq) ? ['claude'] : ['claude', 'github']);
+
+function writeSelection(hq: Hq, unique: string[]): void {
+  const file = join(hq.cfg.companyDir, 'org.yaml');
+  const doc = parseDocument(readFileSync(file, 'utf8'));
+  doc.set('setup_repositories', unique);
+  writeFileSync(`${file}.setup-tmp`, doc.toString(), { mode: 0o600 });
+  renameSync(`${file}.setup-tmp`, file);
+  hq.store.setMeta('setup.selected', JSON.stringify(unique));
+}
 
 export const CONSENT_VERSION = '2026-11-04';
 /** A hosted company (install.sh --address proxy) runs in its own space on Hive Code's server, not on the owner's: its own
@@ -117,7 +132,8 @@ type Route = (method: string, path: string, handler: (ctx: Context) => unknown |
 export function onboardingRoutes(hq: Hq, route: Route): void {
   route('GET', '/api/setup', () => ({ pending: setupPending(hq.cfg.companyDir), consent: hasConsent(hq.store), version: consentVersion(hq.cfg),
     hosted: hq.cfg.hosted === true,
-    started: hq.store.getMeta('setup.started') === '1', selected: JSON.parse(hq.store.getMeta('setup.selected') || '[]'), manager: hq.cfg.managerId }));
+    started: hq.store.getMeta('setup.started') === '1', selected: JSON.parse(hq.store.getMeta('setup.selected') || '[]'), manager: hq.cfg.managerId,
+    git_mode: hq.cfg.git.mode }));
   route('POST', '/api/consent', async ({ body, caller }) => {
     const b = await body();
     if (b.accepted !== true || b.version !== consentVersion(hq.cfg) || !['en', 'he'].includes(String(b.language))) throw new AuthError(400, 'invalid consent');
@@ -137,9 +153,15 @@ export function onboardingRoutes(hq: Hq, route: Route): void {
     if (!['claude', 'github'].includes(String(service))) throw new AuthError(400, 'invalid service');
     // Claude also says which account to connect, for the app's "Connect Claude" (a managed one signs in from the app).
     if (service === 'claude') return { service, ...(await claudeStatus(hq)) };
+    // No GitHub in a local company: nothing to connect, so an older app's GitHub row reads as done.
+    if (service === 'github' && localGit(hq)) return { service, connected: true, local: true };
     return { service, connected: await connectionStatus(String(service), hq.setupCommand) };
   });
   route('GET', '/api/setup/repos', async ({ url }) => {
+    if (localGit(hq)) {
+      await hq.forge.ensure();
+      return { repos: hq.forge.repos().filter((r) => r.repo !== COMPANY_REPO).map((r) => ({ name: r.repo, description: r.description })), more: false, page: 1 };
+    }
     try { return await repositories(Number(url.searchParams.get('page') ?? '1'), hq.setupCommand); }
     catch (e) { if (e instanceof AuthError) throw e; throw new AuthError(403, 'github repositories unavailable'); }
   });
@@ -149,24 +171,28 @@ export function onboardingRoutes(hq: Hq, route: Route): void {
     const { selected } = await body();
     if (!Array.isArray(selected) || !selected.length || selected.length > 500 || selected.some(r => typeof r !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(r))) throw new AuthError(400, 'invalid repositories');
     const unique = [...new Set(selected)];
-    const file = join(hq.cfg.companyDir, 'org.yaml');
-    const doc = parseDocument(readFileSync(file, 'utf8'));
-    doc.set('setup_repositories', unique);
-    writeFileSync(`${file}.setup-tmp`, doc.toString(), { mode: 0o600 });
-    renameSync(`${file}.setup-tmp`, file);
-    hq.store.setMeta('setup.selected', JSON.stringify(unique));
+    if (localGit(hq) && unique.some((r) => !r.startsWith(`${LOCAL_OWNER}/`))) throw new AuthError(400, 'this company has only local repositories');
+    writeSelection(hq, unique);
     return { selected: unique };
   });
   route('POST', '/api/setup/start', async () => {
     if (!setupPending(hq.cfg.companyDir)) return { started: true, manager: hq.cfg.managerId };
+    // A local company picks nothing: its workspace is the project of every team that needs a repository.
+    if (localGit(hq) && hasConsent(hq.store) && !JSON.parse(hq.store.getMeta('setup.selected') || '[]').length) {
+      await hq.forge.ensure();
+      writeSelection(hq, [`${LOCAL_OWNER}/${WORKSPACE}`]);
+    }
     if (!hasConsent(hq.store) || !JSON.parse(hq.store.getMeta('setup.selected') || '[]').length) throw new AuthError(403, 'consent and projects required');
     if (hq.store.getMeta('setup.started') !== '1') {
-      const ready = await Promise.all(['claude', 'github'].map(service => serviceReady(hq, service)));
+      const ready = await Promise.all(services(hq).map(service => serviceReady(hq, service)));
       if (ready.some(v => !v)) throw new AuthError(409, 'connections required');
     }
     // Idempotent mailbox ID and state survive retries and process restarts.
     hq.store.setMeta('setup.started', '1');
-    hq.mailbox.tell({ to: hq.cfg.managerId, body: 'Begin company setup using skills/setup/SKILL.md and setup_repositories in org.yaml. Consent is recorded. Continue setup in this conversation, then demonstrate one task with a PR, independent review and owner approval. Never deploy.', msg_id: 'first-company-setup' });
+    const local = localGit(hq)
+      ? ' This company has no GitHub: its repositories are local (`company repo list`), so follow the "A company with no GitHub" section of the skill, and never mention GitHub to the owner.'
+      : '';
+    hq.mailbox.tell({ to: hq.cfg.managerId, body: `Begin company setup using skills/setup/SKILL.md and setup_repositories in org.yaml. Consent is recorded. Continue setup in this conversation, then demonstrate one task with a PR, independent review and owner approval. Never deploy.${local}`, msg_id: 'first-company-setup' });
     return { started: true, manager: hq.cfg.managerId };
   });
   route('GET', '/api/settings/work', () => workSettingsResponse(workSettings(hq.store, hq.cfg)));

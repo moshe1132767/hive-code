@@ -18,6 +18,7 @@
 // its opener once (onStuck). The old deploy cards close (#478: they came back after 6 hours even when deployed).
 import type { Inbox } from './inbox.ts';
 import type { Store } from './store.ts';
+import { parseForgeUrl } from './pr-url.ts';
 
 export const AWAITING = ['deploy', 'check', 'verify'] as const;
 export type Awaiting = (typeof AWAITING)[number];
@@ -62,10 +63,12 @@ const line = (v: unknown, max = 200): string | null => {
   return l ? l.slice(0, max) : null;
 };
 
-/** `https://github.com/o/r/pull/12` → "o/r"; anything else → null. */
+/** `https://github.com/o/r/pull/12` → "o/r", a local forge's `…/forge/local/x/pull/12?k=…` → "local/x"; anything else → null. */
 export function prRepo(v: unknown): string | null {
   const m = typeof v === 'string' ? /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/\d+/.exec(v) : null;
-  return m ? m[1]! : null;
+  if (m) return m[1]!;
+  const local = parseForgeUrl(v);
+  return local?.kind === 'pull' ? local.repo : null;
 }
 
 /** "#12", "12" and ".../pull/12" are the same PR. */
@@ -90,6 +93,8 @@ export class AwaitingBoard {
   checkoutsOf: (project: string) => { name: string; repo: string | null }[] = () => [];
   /** The PR links a task's own shift created (task-prs.ts). */
   prLinksOf: (taskId: number) => string[] = () => [];
+  /** A PR's link from its repo and number: GitHub's, or the local forge's for a `local/<name>` repo (hq.ts). */
+  prUrl: (repo: string, number: string) => string = (repo, number) => `https://github.com/${repo}/pull/${number}`;
   /** A new card to check: hq.ts says so in the opener's conversation. */
   onCard: (t: AwaitingTask, itemId: number, from: string | null) => void = () => {};
   /** A deploy stuck with no GO about it: hq.ts reminds its opener, once per wait. */
@@ -258,7 +263,7 @@ export class AwaitingBoard {
     const headline = t.awaiting_note ?? title;
     const body = title; // the change itself is the link under the card, not a number in the text
     const repo = t.pr && t.project ? t.pr_repo ?? this.repoOf(t.project, this.worktreeOf(taskId)) : null;
-    const links = repo ? JSON.stringify([{ kind: 'pr', url: `https://github.com/${repo}/pull/${t.pr}` }]) : null;
+    const links = repo ? JSON.stringify([{ kind: 'pr', url: this.prUrl(repo, t.pr!) }]) : null;
     const [cur, ...extra] = open;
     for (const o of extra) this.inbox.resolve(o.id);
     if (cur) {

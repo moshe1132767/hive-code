@@ -666,6 +666,60 @@ const MIGRATIONS: string[] = [
 
   // v45, task 1589: owner-completions looks up a task's report by `ref` every 30s, and nothing indexed it.
   `CREATE INDEX IF NOT EXISTS messages_ref ON messages(ref);`,
+
+  // v46, a company with no GitHub (config git.mode = local, forge.ts): hq keeps what GitHub kept. A PR is a branch of a
+  // bare repo under git.forgeDir; its comments carry the reviews (the same `reviewed: <sha>` shape the gate reads); a
+  // check is the charter's CI command run on one commit; an issue is a ticket (open_ticket, the night queue).
+  `CREATE TABLE IF NOT EXISTS local_prs (
+     repo TEXT NOT NULL,                     -- local/<name>
+     number INTEGER NOT NULL,                -- per repo, shared with local_issues as on GitHub
+     branch TEXT NOT NULL,
+     base TEXT NOT NULL DEFAULT 'main',
+     title TEXT NOT NULL,
+     body TEXT NOT NULL DEFAULT '',
+     author TEXT,                            -- identity
+     state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open','merged','closed')),
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL,
+     merged_at INTEGER,
+     merged_by TEXT,
+     merge_sha TEXT,
+     merge_base TEXT,                        -- main before the merge: the PR's files are merge_base..merge_sha
+     head TEXT,                              -- the branch's commit when last seen; kept once the branch is deleted on merge
+     PRIMARY KEY (repo, number)
+   );
+   CREATE INDEX IF NOT EXISTS local_prs_branch ON local_prs(repo, branch, state);
+   CREATE TABLE IF NOT EXISTS local_pr_comments (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     repo TEXT NOT NULL,
+     number INTEGER NOT NULL,
+     author TEXT,
+     body TEXT NOT NULL,
+     created_at INTEGER NOT NULL
+   );
+   CREATE INDEX IF NOT EXISTS local_pr_comments_pr ON local_pr_comments(repo, number, id);
+   CREATE TABLE IF NOT EXISTS local_checks (
+     repo TEXT NOT NULL,
+     sha TEXT NOT NULL,
+     state TEXT NOT NULL CHECK (state IN ('pending','success','failure')),
+     command TEXT,                           -- NULL = the repo has no CI command: nothing to wait for
+     output TEXT,                            -- the tail of what it printed
+     started_at INTEGER NOT NULL,
+     finished_at INTEGER,
+     PRIMARY KEY (repo, sha)
+   );
+   CREATE TABLE IF NOT EXISTS local_issues (
+     repo TEXT NOT NULL,
+     number INTEGER NOT NULL,
+     title TEXT NOT NULL,
+     body TEXT NOT NULL DEFAULT '',
+     labels TEXT NOT NULL DEFAULT '[]',      -- JSON string[]
+     author TEXT,
+     state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open','closed')),
+     created_at INTEGER NOT NULL,
+     closed_at INTEGER,
+     PRIMARY KEY (repo, number)
+   );`,
 ];
 
 /** The switches a new store starts with. `manager`: the manager's name in their descriptions (org.yaml, CompanyNames). */

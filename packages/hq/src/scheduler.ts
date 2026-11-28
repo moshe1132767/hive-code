@@ -832,7 +832,7 @@ export class Scheduler {
 
   /** A standing worker has no task-worker prompt: how this task is done and closed comes with the task. */
   private standingNote(t: TaskRow, opener: string | undefined): string {
-    return ['**How to close the task:**', ...taskSteps(t.project, this.cfg.companyDir, { standing: true, opener })].join('\n');
+    return ['**How to close the task:**', ...taskSteps(t.project, this.cfg.companyDir, { standing: true, opener, git: this.cfg.git?.mode })].join('\n');
   }
 
   private invalidReported = new Map<string, number>();

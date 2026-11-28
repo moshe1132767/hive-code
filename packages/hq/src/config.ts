@@ -160,6 +160,21 @@ export interface HqConfig {
   appPackage: string;
   /** resources.ts: `map` sends an exact cgroup, container or compose-project name to a project id (`<machine>:<name>` on one machine only; `cmd:<text>` a scope by its command lines); what it and the defaults miss is shown as לא מזוהה. */
   resources: { map: Record<string, string> };
+  /** Where the company's code lives (forge.ts). `github` (the default): repos, PRs, CI and issues on GitHub through `gh`.
+   *  `local`: a company with no GitHub at all (a hosted company, install.sh `--git local`): every repo is a bare repo
+   *  under `forgeDir` with a checkout in ~/projects, and hq itself keeps the PRs, reviews, checks and issues (`company pr`). */
+  git: GitConfig;
+}
+
+export type GitMode = 'github' | 'local';
+export interface GitConfig {
+  mode: GitMode;
+  /** The bare repositories of a local company: <forgeDir>/<name>.git (the company's contract is `company.git`). */
+  forgeDir: string;
+  /** Where a new local repo gets its checkout: <projectsDir>/<name>. */
+  projectsDir: string;
+  /** A local check (the charter's CI command) that runs longer than this fails. */
+  checkTimeoutMs: number;
 }
 
 export interface AccountDef {
@@ -287,6 +302,7 @@ export function loadConfig(overrides: Partial<HqConfig> = {}): HqConfig {
     projectAliases: {},
     appPackage: APP_PACKAGE,
     resources: { map: {} },
+    git: { mode: 'github', forgeDir: join(homedir(), 'forge'), projectsDir: join(homedir(), 'projects'), checkTimeoutMs: 30 * 60_000 },
   };
   const cfg: HqConfig = {
     ...base, ...fromFile, ...overrides,
@@ -301,7 +317,12 @@ export function loadConfig(overrides: Partial<HqConfig> = {}): HqConfig {
     dictate: { ...base.dictate, ...fromFile.dictate, ...overrides.dictate },
     resources: { map: { ...base.resources.map, ...fromFile.resources?.map, ...overrides.resources?.map } },
     heavy: { ...base.heavy, ...fromFile.heavy, ...overrides.heavy },
+    git: { ...base.git, ...fromFile.git, ...overrides.git },
   };
+  // Anything but `local` is GitHub: a typo must never turn a company's GitHub flow off.
+  if (cfg.git.mode !== 'local') cfg.git.mode = 'github';
+  cfg.git.forgeDir = resolve(expandHome(cfg.git.forgeDir));
+  cfg.git.projectsDir = resolve(expandHome(cfg.git.projectsDir));
   cfg.nodes = (cfg.nodes ?? []).map((n) => ({ ...n, projects: n.projects ?? [], maxSlots: n.maxSlots ?? 8, maxLoad: n.maxLoad ?? 0.85,
     identityFile: n.identityFile ? expandHome(n.identityFile) : null }));
   if (cfg.probeWitness) cfg.probeWitness = { ssh: cfg.probeWitness.ssh, identityFile: cfg.probeWitness.identityFile ? expandHome(cfg.probeWitness.identityFile) : null,

@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, normalize } from 'node:path';
 import type { Hq } from './hq.ts';
 import { MemoryRegistry } from './memory-registry.ts';
+import { COMPANY_REPO } from './forge.ts';
 
 export const AUTOMATION = 'memory-files';
 export const BRANCH = 'company/memory-updates';
@@ -222,7 +223,10 @@ export class MemoryFiles {
             'עדכונים לקבצי זיכרון שנשמרו ב-`remember` עם `file`. hq מצרף כאן כל עדכון שמגיע, עד שה-PR ממוזג.',
             '', ...lines, '', `קבצים: ${files.map((f) => `\`${f}\``).join(', ')}`,
           ].join('\n');
-          url = (await this.run('gh', ['pr', 'create', '--base', 'main', '--head', BRANCH, '--title', 'זיכרון: עדכונים מ-remember', '--body', body], wt)).trim();
+          url = this.localForge
+            // A company with no GitHub: the same rolling PR, in hq's own forge (forge.ts), reviewed and merged like any other.
+            ? (await this.hq.forge.createPr({ repo: COMPANY_REPO, branch: BRANCH, base: 'main', title: 'זיכרון: עדכונים מ-remember', body, author: null })).url
+            : (await this.run('gh', ['pr', 'create', '--base', 'main', '--head', BRANCH, '--title', 'זיכרון: עדכונים מ-remember', '--body', body], wt)).trim();
         }
         if (url) this.hq.store.setMeta(PR_META, url);
       }
@@ -239,8 +243,13 @@ export class MemoryFiles {
     }
   }
 
+  /** COMPANY_HOME's origin is hq's own forge (git.mode local): the rolling PR lives there, not on GitHub. */
+  private get localForge(): boolean { return this.hq.cfg.git.mode === 'local'; }
+
   private async openPr(): Promise<string | null> {
-    const out = (await this.run('gh', ['pr', 'list', '--head', BRANCH, '--state', 'open', '--json', 'url', '--jq', '.[0].url'], this.repoDir)).trim();
+    const out = this.localForge
+      ? String(this.hq.forge.list(COMPANY_REPO, 'open').find((p) => p.headRefName === BRANCH)?.url ?? '')
+      : (await this.run('gh', ['pr', 'list', '--head', BRANCH, '--state', 'open', '--json', 'url', '--jq', '.[0].url'], this.repoDir)).trim();
     // Seen closed or merged: reads fall back to origin/main.
     this.hq.store.setMeta(PR_META, out);
     return out || null;
