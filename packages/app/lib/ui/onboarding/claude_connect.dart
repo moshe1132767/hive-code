@@ -41,7 +41,8 @@ class _ClaudeConnectState extends State<ClaudeConnect> {
       final v = await widget.client.request('$_base/login', {});
       if (!mounted) return;
       setState(() { askId = v['askId'] as String?; url = v['url'] as String?; code.clear(); });
-      if (open && url != null) await openExternalUrl(url!);
+      // A browser that blocks the new tab still has the button below to open it.
+      if (open && url != null) unawaited(openExternalUrl(url!).catchError((_) => false));
     } catch (_) {
       if (mounted) setState(() => problem = _Problem.start);
     } finally {
