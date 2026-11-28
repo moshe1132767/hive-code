@@ -26,6 +26,8 @@
 #       host's proxy terminates HTTPS for https://<host>; --hosted (the hosted consent text, a small room's capacity, consent
 #       recorded in hq), --claude-login app (the owner signs in to Claude from the app), --git local, --no-outside-check.
 #       Every answer comes as a flag; the last line is `HIVE_RESULT {json}` (ok, or the error), for the controller.
+#   --spare   a hosted room made ahead of its owner, so a customer gets a company in seconds: everything above but the
+#       owner's consent in hq and the website's description; `company claim` (scripts/company-claim.mjs) brings both.
 #   --prepare-only   a room's golden image: the requirements, the engine, Node, Claude Code, Caddy and the browser, and
 #       nothing of a company (no company, address, secrets, hq.db or services). A full run on a copy then skips all of it.
 #
@@ -141,6 +143,7 @@ bash scripts/install.sh [options]   (later: curl -fsSL https://get.<domain>/inst
   --git github|local                     local: the company works without GitHub (hq.config.json git.mode)
   --no-outside-check                     skip step 8's check through the public address
   --prepare-only                         a golden image: install the binaries only, nothing of a company
+  --spare                                with --hosted: a room made ahead of its owner (no consent in hq, no --seed); company claim
   --company-home DIR                     where the company lives (default: $COMPANY_HOME, else ~/company)
   --repo URL|PATH                        the engine repo (default: $AGENT_COMPANY_REPO, else GitHub)
   --version REF                          engine tag (default: the newest v* tag; main when there is none)
@@ -159,7 +162,7 @@ EOF
 main() {
 address=""; domain=""; company_home=""; repo="${AGENT_COMPANY_REPO:-$REPO_DEFAULT}"; version=""; tarball=""
 accept=0; skip_login=0; dry_run=0; language=en; seed=""; seed_url="${HIVE_SEED_URL:-}"
-listen=""; trusted=(); hosted=""; claude_login=""; git_mode=""; outside_check=1; prepare_only=0
+listen=""; trusted=(); hosted=""; claude_login=""; git_mode=""; outside_check=1; prepare_only=0; spare=0
 while (($#)); do
   case "$1" in
     --address) address="${2:?}"; shift 2 ;;
@@ -171,6 +174,7 @@ while (($#)); do
     --git) git_mode="${2:?}"; shift 2 ;;
     --no-outside-check) outside_check=0; shift ;;
     --prepare-only) prepare_only=1; shift ;;
+    --spare) spare=1; shift ;;
     --company-home) company_home="${2:?}"; shift 2 ;;
     --repo) repo="${2:?}"; shift 2 ;;
     --version) version="${2:?}"; shift 2 ;;
@@ -189,6 +193,9 @@ done
 case "$language" in en|he) ;; *) echo 'language must be en or he' >&2; exit 2 ;; esac
 case "$claude_login" in ''|terminal|app) ;; *) echo '--claude-login: terminal or app' >&2; exit 2 ;; esac
 case "$git_mode" in ''|github|local) ;; *) echo '--git: github or local' >&2; exit 2 ;; esac
+# A spare is a hosted room with no owner yet: his consent and his description come with `company claim`, never here.
+if ((spare)) && [ -z "$hosted" ]; then echo '--spare: only with --hosted' >&2; exit 2; fi
+if ((spare)) && [ -n "$seed" ]; then echo '--spare: no --seed (company claim brings the description)' >&2; exit 2; fi
 if [ -n "$listen" ] && ! [[ "$listen" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ || "$listen" =~ ^[0-9A-Fa-f:]+$ ]]; then
   echo '--listen: an IP address, for example 127.0.0.1 or 0.0.0.0' >&2; exit 2
 fi
@@ -1023,7 +1030,10 @@ done_ "הדפדפן עונה (CDP על $CDP_PORT, Playwright MCP על $PLAYWRIGH
 
 # A hosted company: the owner accepted the hosted text on the website before its button (the same words, the same version),
 # so it goes into hq as the app's own consent would, and the app opens at "Almost ready". Once; it never changes anything else.
-if [ -n "$hosted" ] && [ "$(record_get consent_version)" = "$HOSTED_CONSENT_VERSION" ]; then
+# A spare has no owner yet: `company claim` records his consent when a customer takes the room.
+if ((spare)); then
+  done_ "חדר מוכן מראש: ההסכמה של הלקוח והתיאור מהאתר נכנסים עם company claim, כשלקוח לוקח אותו."
+elif [ -n "$hosted" ] && [ "$(record_get consent_version)" = "$HOSTED_CONSENT_VERSION" ]; then
   consent_lang="$(record_get consent_language)"; consent_lang="${consent_lang:-$language}"
   # The token goes as a header file, not an argument (other processes can read arguments).
   curl -fsS -o /dev/null -X POST "$HQ_LOCAL/api/consent" -H @<(printf 'authorization: Bearer %s\n' "$(cat "$STATE/api-token")") -H 'content-type: application/json' \

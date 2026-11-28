@@ -78,7 +78,8 @@ export class AccountManager {
   private deps: Required<AccountDeps>;
   private pending = new Map<string, { lp: LoginProcess; askId: string; url: string; timer: NodeJS.Timeout; tries: number; rebind: boolean }>();
   private moving = new Set<string>();
-  private starting = new Set<string>();
+  /** A sign-in whose link Claude Code is still printing: a second caller waits for that same link (no second process). */
+  private starting = new Map<string, Promise<{ askId: string; url: string }>>();
 
   constructor(store: Store, cfg: HqConfig, shifts: ShiftManager, mailbox: Mailbox, inbox: Inbox, deps: AccountDeps = {}) {
     this.store = store;
@@ -455,17 +456,23 @@ export class AccountManager {
     if (!d.managed) throw new Error('זו ההתחברות הגלובלית של Claude (~/.claude). לא מחליפים אותה (dir-0016).');
     const ex = this.pending.get(name);
     if (ex) { if (rebind) ex.rebind = true; return { askId: ex.askId, url: ex.url }; }
-    if (this.starting.has(name)) throw new Error('ההתחברות כבר מתחילה');
-    this.starting.add(name);
-    let lp: LoginProcess, url: string;
+    const inflight = this.starting.get(name);
+    if (inflight) {
+      return inflight.then((r) => { const p = this.pending.get(name); if (rebind && p) p.rebind = true; return r; });
+    }
+    const run = this.runLogin(name, d, why, tries, rebind);
+    this.starting.set(name, run);
+    try { return await run; } finally { this.starting.delete(name); }
+  }
+
+  private async runLogin(name: string, d: NonNullable<ReturnType<AccountManager['def']>>, why: string | undefined, tries: number, rebind: boolean): Promise<{ askId: string; url: string }> {
+    const dir = this.dirOf(d)!;
+    this.prepareDir(dir);
+    const lp: LoginProcess = await this.deps.login(dir, d.expect.includes('@') ? d.expect : undefined);
+    let url: string;
     try {
-      const dir = this.dirOf(d)!;
-      this.prepareDir(dir);
-      lp = await this.deps.login(dir, d.expect.includes('@') ? d.expect : undefined);
-      try {
-        url = await Promise.race([lp.url, new Promise<string>((_, rej) => setTimeout(() => rej(new Error('claude auth login לא החזיר קישור')), 30_000).unref())]);
-      } catch (e) { lp.kill(); throw e; }
-    } finally { this.starting.delete(name); }
+      url = await Promise.race([lp.url, new Promise<string>((_, rej) => setTimeout(() => rej(new Error('claude auth login לא החזיר קישור')), 30_000).unref())]);
+    } catch (e) { lp.kill(); throw e; }
     const askId = `account-login-${name}-${randomUUID().slice(0, 8)}`;
     const timer = setTimeout(() => this.cancelLogin(name, 'פג תוקף'), LOGIN_TTL_MS);
     timer.unref();

@@ -148,6 +148,14 @@ export function onboardingRoutes(hq: Hq, route: Route): void {
     hq.store.db.prepare('INSERT OR IGNORE INTO consents(version,device,language,accepted_at) VALUES(?,?,?,?)').run(consentVersion(hq.cfg), device, b.language, hq.store.now());
     return { consent: true, version: consentVersion(hq.cfg) };
   });
+  // `company claim` (scripts/company-claim.mjs): a hosted room made ahead of its owner (install.sh --spare) gets the
+  // website's description in org.yaml while hq runs. hq reads the contract again, as at a start, so the manager's name
+  // from the website shows at once, with no restart. Only hq's own admin token (the room itself), never a device.
+  route('POST', '/api/contract/reload', ({ caller }) => {
+    if (caller.kind !== 'admin') throw new AuthError(403, 'admin only');
+    hq.reloadContract();
+    return { reloaded: true };
+  });
   route('POST', '/api/setup/check', async ({ body }) => {
     const { service } = await body();
     if (!['claude', 'github'].includes(String(service))) throw new AuthError(400, 'invalid service');

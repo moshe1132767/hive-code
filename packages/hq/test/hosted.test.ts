@@ -9,6 +9,7 @@ import { makeEnv, ORG_YAML, until } from './helpers.ts';
 import { cliProfile, openExpect, type LoginProcess, type Profile } from '../src/accounts.ts';
 import { CONSENT_VERSION, HOSTED_CONSENT_VERSION, consentVersion } from '../src/onboarding.ts';
 import { pairPage } from '../src/pairing.ts';
+import { getIdentity } from '../src/org.ts';
 import { memPsiSome10 } from '../src/proc.ts';
 import type { IncomingMessage } from 'node:http';
 
@@ -83,6 +84,37 @@ test('hosted: the hosted consent version, and the old one is refused there', asy
     assert.equal((await env.call('/api/consent', { accepted: true, version: CONSENT_VERSION, language: 'he' })).status, 400);
     assert.equal((await env.call('/api/consent', { accepted: true, version: HOSTED_CONSENT_VERSION, language: 'he' })).status, 200);
     assert.equal((await env.call('/api/setup')).value.consent, true);
+  } finally { await env.cleanup(); }
+});
+
+test('hosted: a room made ahead (company claim) shows the website\'s manager at once; only the room\'s admin token reloads', async () => {
+  const env = await hostedEnv();
+  try {
+    const org = join(env.cfg.companyDir, 'org.yaml');
+    writeFileSync(org, readFileSync(org, 'utf8').replace('{id: yoav, name: יואב,', '{id: yoav, name: נועה,'));
+    assert.equal(getIdentity(env.hq.store, 'yoav')!.name, 'יואב', 'read at the start only');
+    // A paired device (the app) may not: the claim is the hosting controller's, inside the room.
+    const p = env.hq.auth.createPairCode({ kind: 'admin' });
+    const { token } = env.hq.auth.pair(p.code, 'phone', '127.0.0.1');
+    const asDevice = await fetch(`http://127.0.0.1:${env.hq.port}/api/contract/reload`, { method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: '{}' });
+    assert.equal(asDevice.status, 403);
+    assert.equal(getIdentity(env.hq.store, 'yoav')!.name, 'יואב');
+    assert.deepEqual((await env.call('/api/contract/reload', {})).value, { reloaded: true });
+    assert.equal(getIdentity(env.hq.store, 'yoav')!.name, 'נועה');
+  } finally { await env.cleanup(); }
+});
+
+test('hosted: a sign-in started in the background (company claim) and the app\'s own calls share one Claude Code process', async () => {
+  const env = await hostedEnv();
+  try {
+    assert.deepEqual((await env.call('/api/accounts/claude/login', { background: true })).value, { started: true });
+    const [a, b] = await Promise.all([env.call('/api/accounts/claude/login', {}), env.call('/api/accounts/claude/login', {})]);
+    assert.equal(a.status, 200);
+    assert.deepEqual(a.value, b.value);
+    assert.match(a.value.url, /^https:\/\/claude\.com\/cai\/oauth\/authorize/);
+    assert.equal(env.f.logins.length, 1);
+    assert.equal((await env.call('/api/accounts/nobody/login', { background: true })).status, 404);
   } finally { await env.cleanup(); }
 });
 
