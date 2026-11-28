@@ -2,11 +2,11 @@
 // first sign-in, connected from the app's setup; the hosted consent; the website's first entry straight into the app.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeEnv, ORG_YAML, until } from './helpers.ts';
-import { openExpect, type LoginProcess, type Profile } from '../src/accounts.ts';
+import { cliProfile, openExpect, type LoginProcess, type Profile } from '../src/accounts.ts';
 import { CONSENT_VERSION, HOSTED_CONSENT_VERSION, consentVersion } from '../src/onboarding.ts';
 import { pairPage } from '../src/pairing.ts';
 import { memPsiSome10 } from '../src/proc.ts';
@@ -36,6 +36,21 @@ function fakes() {
 }
 
 const HOSTED_ACCOUNTS = [{ name: 'claude', label: 'Claude', expect: '', managed: true }];
+
+/** Every file under `dir`, as bytes: hq.db and its WAL included, so a code written anywhere and then "removed" still shows. */
+function filesContaining(dir: string, needle: string): string[] {
+  const hits: string[] = [];
+  const walk = (d: string) => {
+    for (const f of readdirSync(d)) {
+      const p = join(d, f);
+      const st = statSync(p);
+      if (st.isDirectory()) walk(p);
+      else if (st.isFile() && readFileSync(p).includes(Buffer.from(needle))) hits.push(p);
+    }
+  };
+  if (existsSync(dir)) walk(dir);
+  return hits;
+}
 
 async function hostedEnv(f = fakes()) {
   const env = await makeEnv({ noStart: true, org: `${ORG_YAML}\nsetup: pending\n`,
@@ -91,9 +106,18 @@ test('hosted: Claude is the managed account; "Connect Claude" gets the link back
     assert.match(ask.question, /מתחברים לחשבון Claude שלך/);
     assert.doesNotMatch(ask.question, /חלון פרטי/);
 
-    assert.equal((await env.call(`/api/asks/${login.askId}/answer`, { answer: ' dana-code ', by: 'owner' })).status, 200);
+    // The code goes to its own endpoint: straight to the waiting sign-in, never through the asks.
+    const secret = 'dana-code-7f3c9e1b';
+    assert.deepEqual((await env.call('/api/accounts/claude/login/code', { code: ` ${secret} ` })).value, { accepted: true });
     await until(() => env.hq.accounts.get('claude')!.health === 'ok', 2000, 'verified');
-    assert.deepEqual(env.f.logins[0]!.codes, ['dana-code']);
+    assert.deepEqual(env.f.logins[0]!.codes, [secret]);
+    assert.equal(env.hq.mailbox.getAsk(login.askId)!.state, 'answered');
+    assert.equal(env.hq.mailbox.getAsk(login.askId)!.answer, '(התקבל)');
+    assert.equal(env.hq.inbox.open().filter((i) => i.ref === login.askId).length, 0, 'the card is gone');
+    // Nowhere in hq's files: hq.db (asks, inbox, messages, events), its WAL, the state dir, the company.
+    env.hq.store.db.exec('PRAGMA wal_checkpoint(PASSIVE)');
+    assert.deepEqual(filesContaining(env.cfg.stateDir, secret), []);
+    assert.deepEqual(filesContaining(env.cfg.companyDir, secret), []);
     assert.equal(env.hq.accounts.boundTo('claude'), CUSTOMER.email);
     const after = (await env.call('/api/setup/check', { service: 'claude' })).value;
     assert.deepEqual(after, { service: 'claude', connected: true, account: 'claude', managed: true });
@@ -104,9 +128,16 @@ test('hosted: Claude is the managed account; "Connect Claude" gets the link back
 test('hosted: a later sign-in as another Claude account is refused, unless the login was started to switch', async () => {
   const env = await hostedEnv();
   try {
+    // No sign-in waiting: the code endpoint refuses, and says nothing about the code.
+    const none = await env.call('/api/accounts/claude/login/code', { code: 'stray-code-1234' });
+    assert.equal(none.status, 409);
+    assert.doesNotMatch(JSON.stringify(none.value), /stray-code-1234/);
+    // The inbox's own answer to the login card works too, and keeps nothing either.
     const first = (await env.call('/api/accounts/claude/login', {})).value;
-    await env.call(`/api/asks/${first.askId}/answer`, { answer: 'c1', by: 'owner' });
+    await env.call(`/api/asks/${first.askId}/answer`, { answer: 'inbox-code-5d2a8f60', by: 'owner' });
     await until(() => env.hq.accounts.get('claude')!.health === 'ok', 2000, 'first');
+    env.hq.store.db.exec('PRAGMA wal_checkpoint(PASSIVE)');
+    assert.deepEqual(filesContaining(env.cfg.stateDir, 'inbox-code-5d2a8f60'), []);
 
     env.f.setNext(OTHER);
     const again = (await env.call('/api/accounts/claude/login', {})).value;
@@ -146,4 +177,20 @@ test('memory pressure in a container: its own cgroup first, the host-wide file o
   assert.equal(memPsiSome10(read, false), 0.1, 'a host reads /proc');
   delete files['/sys/fs/cgroup/memory.pressure'];
   assert.equal(memPsiSome10(read, true), 0.1);
+});
+
+test('a hosted company asks Claude Code who is signed in (claude auth status), with the account\'s own config dir', async () => {
+  const d = mkdtempSync(join(tmpdir(), 'fake-claude-'));
+  const bin = join(d, 'claude');
+  // Signed in only for the dir named "signed-in"; the arguments and the config dir it got, echoed back as the org.
+  writeFileSync(bin, `#!/bin/sh
+case "$CLAUDE_CONFIG_DIR" in
+  */signed-in) echo '{"loggedIn":true,"authMethod":"claude.ai","email":"dana@example.com","orgName":"'"$1 $2 $3"'","subscriptionType":"max"}' ;;
+  *) echo '{"loggedIn":false}'; exit 1 ;;
+esac
+`);
+  chmodSync(bin, 0o755);
+  assert.deepEqual(await cliProfile(join(d, 'signed-in'), bin), { email: 'dana@example.com', accountUuid: null, org: 'auth status --json', plan: 'max' });
+  await assert.rejects(cliProfile(join(d, 'other'), bin), /לא מחובר/);
+  await assert.rejects(cliProfile(join(d, 'other'), join(d, 'missing')));
 });

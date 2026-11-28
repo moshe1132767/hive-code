@@ -1,7 +1,8 @@
 // "Connect Claude" in setup's "Almost ready" step: the sign-in of a managed account (a hosted company has no terminal).
 // hq runs Anthropic's own `claude auth login` for the account (POST /api/accounts/<name>/login answers the link), he
-// signs in on Claude's page, and the code Claude shows him goes back as the answer to hq's login ask, which hands it to
-// that same process (accounts.ts). Nothing here keeps the code. The binary is Claude Code as published.
+// signs in on Claude's page, and the code Claude shows him goes to POST /api/accounts/<name>/login/code, which writes it
+// to that same process and stores it nowhere (accounts.ts submitCode). Nothing here keeps it either. The binary is Claude
+// Code as published, and the sign-in completes through Anthropic's own flow.
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../data/product_client.dart';
@@ -54,7 +55,8 @@ class _ClaudeConnectState extends State<ClaudeConnect> {
     setState(() { busy = true; checking = true; problem = _Problem.none; });
     final sent = askId;
     try {
-      await widget.client.request('/api/asks/${Uri.encodeComponent(sent!)}/answer', {'answer': c, 'by': 'owner'});
+      await widget.client.request('$_base/login/code', {'code': c});
+      code.clear();
       // hq gives the code to the waiting `claude auth login`, then checks who signed in: up to about a minute.
       for (var i = 0; i < 50 && mounted; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 1500));

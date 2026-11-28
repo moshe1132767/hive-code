@@ -8,7 +8,7 @@ import { autoAccounts } from './onboarding.ts';
 //  - placement: a new run goes to the account with the most room; ties → the week that resets first;
 //  - automatic switch: rate_limit rejected → stop the shift and resume the same session on the other account;
 //  - "כולם ל-X": pinned account for new runs; live shifts move at their next turn boundary.
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
@@ -88,7 +88,14 @@ export class AccountManager {
     this.inbox = inbox;
     this.deps = {
       usage: deps.usage ?? defaultUsage(cfg),
-      profile: deps.profile ?? ((dir) => readProfile(dir, cfg.claudeHome)),
+      // A hosted company asks Claude Code itself who is signed in (`claude auth status`): hq never opens the account's
+      // credentials there. The owner's own server keeps the profile read (it also gives the account's uuid, for duplicates).
+      profile: deps.profile ?? (cfg.hosted
+        ? async (dir) => {
+          const { resolveClaudeBin } = (await import('@company/adapter' as string)) as { resolveClaudeBin: () => string };
+          return cliProfile(dir ?? cfg.claudeHome, resolveClaudeBin());
+        }
+        : (dir) => readProfile(dir, cfg.claudeHome)),
       // The pinned Claude Code (B.6), same binary the shifts run.
       login: deps.login ?? (async (dir, email) => {
         const { resolveClaudeBin } = (await import('@company/adapter' as string)) as { resolveClaudeBin: () => string };
@@ -483,6 +490,23 @@ export class AccountManager {
     return { askId, url };
   }
 
+  /**
+   * The code Claude showed him, from the app's "Connect Claude" (POST /api/accounts/:name/login/code). It goes straight to
+   * the waiting `claude auth login` and nowhere else: not to the asks (the login's ask closes with a marker only), not to
+   * the inbox, messages, events or any log. Anthropic's rule: sign-in completes through its own flow, and nothing here
+   * collects, stores or passes on the account's credentials.
+   */
+  submitCode(name: string, code: string): { accepted: true } {
+    const p = this.pending.get(name);
+    if (!p) throw new Error('אין התחברות שמחכה לקוד');
+    if (!code.trim() || code.length > 2000) throw new Error('קוד לא תקין');
+    this.store.db.prepare(`UPDATE asks SET state = 'answered', answer = '(התקבל)', answered_by = 'owner', answered_at = ? WHERE id = ? AND state IN ('open','escalated')`)
+      .run(this.store.now(), p.askId);
+    this.inbox.resolveByRef('ask', p.askId);
+    this.store.bg(this.onCode(name, code), 'accounts.login');
+    return { accepted: true };
+  }
+
   cancelLogin(name: string, why: string): void {
     const p = this.pending.get(name);
     if (!p) return;
@@ -551,6 +575,23 @@ export async function readProfile(configDir: string | null, claudeHome: string):
   return { email: o.emailAddress, accountUuid: o.accountUuid ?? null, org: o.organizationName ?? null, plan: o.organizationRateLimitTier ?? cred.claudeAiOauth?.subscriptionType ?? null };
 }
 
+/** Who is signed in, as Claude Code itself reports it (`claude auth status --json` with the account's CLAUDE_CONFIG_DIR):
+ *  the email, the organization and the plan; no uuid. Nothing reads the account's credentials but Claude Code. */
+export function cliProfile(configDir: string, bin = 'claude'): Promise<Profile> {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const k of Object.keys(env)) if (k.startsWith('CLAUDE_CODE_') || k === 'CLAUDECODE') delete env[k];
+  Object.assign(env, { CLAUDE_CONFIG_DIR: configDir, DISABLE_AUTOUPDATER: '1' });
+  return new Promise((resolve, reject) => {
+    // Not signed in may exit non-zero with the same JSON: the JSON decides.
+    execFile(bin, ['auth', 'status', '--json'], { env, timeout: 20_000, maxBuffer: 1 << 20 }, (e, stdout) => {
+      let v: { loggedIn?: boolean; email?: string; orgName?: string; subscriptionType?: string };
+      try { v = JSON.parse(String(stdout)); } catch { return reject(e ?? new Error('claude auth status לא החזיר JSON')); }
+      if (v.loggedIn !== true || !v.email) return reject(new Error('לא מחובר'));
+      resolve({ email: v.email, accountUuid: null, org: v.orgName ?? null, plan: v.subscriptionType ?? null });
+    });
+  });
+}
+
 /** `claude auth login` with its own CLAUDE_CONFIG_DIR: prints the link, then reads the pasted code from stdin. */
 export function spawnLogin(configDir: string, email?: string, bin = 'claude'): LoginProcess {
   const env: NodeJS.ProcessEnv = { ...process.env };
@@ -560,9 +601,12 @@ export function spawnLogin(configDir: string, email?: string, bin = 'claude'): L
   const p = spawn(bin, ['auth', 'login', '--claudeai', ...(email ? ['--email', email] : [])],
     { env, stdio: ['pipe', 'pipe', 'pipe'] });
   let out = '';
+  // Once the code is in, the CLI's own output is kept without it (an error message that quotes it, for instance).
+  let secret = '';
   const url = new Promise<string>((resolve, reject) => {
     const onData = (d: Buffer) => {
       out += String(d);
+      if (secret) out = out.split(secret).join('***');
       const m = out.match(/https:\/\/\S+\/oauth\/authorize\?\S+/);
       if (m) resolve(m[0]);
     };
@@ -575,7 +619,7 @@ export function spawnLogin(configDir: string, email?: string, bin = 'claude'): L
   const done = new Promise<number | null>((resolve) => { p.on('exit', (c) => resolve(c)); p.on('error', () => resolve(-1)); });
   return {
     url, done,
-    submit: (code) => { p.stdin.write(`${code}\n`); },
+    submit: (code) => { secret = code; p.stdin.write(`${code}\n`); },
     kill: () => { if (p.exitCode == null) p.kill('SIGTERM'); },
   };
 }

@@ -564,6 +564,13 @@ export function buildRoutes(hq: Hq): [string, RegExp, Handler][] {
     try { return await hq.accounts.startLogin(decodeURIComponent(params[0]!), undefined, 0, b.rebind === true); }
     catch (e) { throw new HttpError(400, (e as Error).message); }
   });
+  // The code from Claude's page, straight to the waiting sign-in (accounts.ts submitCode): stored nowhere, logged nowhere.
+  route('POST', '/api/accounts/:name/login/code', async ({ params, body }) => {
+    const b = await body();
+    if (typeof b.code !== 'string') throw new HttpError(400, 'code required');
+    try { return hq.accounts.submitCode(decodeURIComponent(params[0]!), b.code); }
+    catch (e) { throw new HttpError(409, (e as Error).message); }
+  });
   route('POST', '/api/accounts/:name/verify', async ({ params }) => {
     if (!hq.accounts.get(decodeURIComponent(params[0]!))) throw new HttpError(404, 'no such account');
     return { account: await hq.accounts.verify(decodeURIComponent(params[0]!)) };
