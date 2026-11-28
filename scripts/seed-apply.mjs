@@ -3,13 +3,16 @@
 // One code from the website brings one bundle: the owner's own words and a draft of teams and names. It lands as
 // company/brief.txt (data for the setup conversation, never instructions) and a few owner fields in org.yaml.
 // `setup: pending` stays, no team or identity is written: the manager proposes them in skills/setup ("The brief").
+// A bundle may name a ready-made company instead of, or beside, the owner's words (`pack`): the pack comes from this
+// engine's own starter/packs/ (scripts/packs.mjs), never from the website, and is copied to <COMPANY_HOME>/pack/.
 //
 //   node scripts/seed-apply.mjs --company <COMPANY_HOME> --code <CODE> [--url <seed endpoint>] [--cache <file>] [--existing]
 //
 // Exit codes (install.sh reads them): 0 applied · 10 already applied · 11 setup already started · 3 code not found,
-// expired or used · 4 the website did not answer · 5 the bundle is not valid · 6 writing failed (nothing changed) · 2 usage
+// expired or used · 4 the website did not answer · 5 the bundle is not valid · 6 writing failed (nothing changed) ·
+// 7 the ready-made company is not in this engine version (nothing changed) · 2 usage
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, mkdirSync, appendFileSync } from 'node:fs';
+import { cpSync, existsSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, mkdirSync, appendFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -18,6 +21,7 @@ import { parseDocument } from 'yaml';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const BRIEF_FILE = 'brief.txt';
+export const PACK_DIR = 'pack'; // <COMPANY_HOME>/pack/: the ready-made company, beside company/ and memory/, out of git
 const MAX_BYTES = 64 * 1024;
 
 // The app's own icon names (packages/app/lib/theme/icons.dart), the ones a business team can wear.
@@ -32,13 +36,13 @@ export const PERSONALITIES = new Set(['calm-organized', 'practical-direct', 'war
 // The keys of starter/examples/directives-pack.md.
 export const RULES = new Set(['ask-only-for', 'no-prod-data-delete', 'customer-data-private', 'verify-before-claiming',
   'plain-language-exact-scope', 'no-tests-on-real-people', 'ai-disclosure']);
-const NAMING = new Set(['hebrew-short', 'english', 'neutral']);
+export const NAMING = new Set(['hebrew-short', 'english', 'neutral']);
 // Ids hq or the app already use for something else, or names of the model's maker.
-const RESERVED = new Set(['owner', 'hq', 'manager', 'company', 'personal', 'management', 'monitoring', 'yoav', 'adi']);
-const RESERVED_NAME = /claude|anthropic|opus|sonnet|haiku|fable/i;
+export const RESERVED = new Set(['owner', 'hq', 'manager', 'company', 'personal', 'management', 'monitoring', 'yoav', 'adi']);
+export const RESERVED_NAME = /claude|anthropic|opus|sonnet|haiku|fable/i;
 
 // Text from a public website ends up in the prompt of an agent with full access: what it may contain is a short list.
-const HIDDEN = /[\u0000-\u0008\u000B-\u001F\u007F​-‏‪-‮⁠-⁩﻿]/;
+export const HIDDEN = /[\u0000-\u0008\u000B-\u001F\u007F​-‏‪-‮⁠-⁩﻿]/;
 const LINKY = /(https?:\/\/|www\.|[\w.+-]+@[\w-]+\.[\w.]+|<!--)/i;
 const BRIEF_BAD = /[`<>{}[\]\\|]|\$\(/;
 const SHORT_OK = /^[\p{L}\p{M}\p{N} .,:'"׳״()/&+–-]+$/u;
@@ -84,12 +88,21 @@ function validTimezone(tz) {
 
 /** The bundle, checked field by field; anything outside the list is refused, not stripped. */
 export function validate(b) {
-  only(b, ['version', 'language', 'brief', 'owner', 'timezone', 'draft'], 'bundle');
+  only(b, ['version', 'language', 'brief', 'owner', 'timezone', 'draft', 'pack'], 'bundle');
   if (b.version !== 1) throw new Invalid('bundle.version: only 1');
   const out = { version: 1, language: oneOf(b.language, new Set(['he', 'en']), 'language') };
-  const brief = clean(b.brief, 'brief');
-  if (!brief || brief.length > 2000 || BRIEF_BAD.test(brief) || LINKY.test(brief)) throw new Invalid('brief: not allowed');
-  out.brief = brief;
+  // A ready-made company: only its id travels. Whether this engine has it is main()'s question (exit 7).
+  if (b.pack != null) {
+    if (typeof b.pack !== 'string' || !/^[a-z][a-z0-9-]{1,40}$/.test(b.pack)) throw new Invalid('pack: not a pack id');
+    if (b.draft == null) throw new Invalid('pack: needs the draft of its team');
+    out.pack = b.pack;
+  }
+  // The owner's own words: required, unless a ready-made company was chosen and nothing was written beside it.
+  if (b.brief != null || out.pack == null) {
+    const brief = clean(b.brief, 'brief');
+    if (!brief || brief.length > 2000 || BRIEF_BAD.test(brief) || LINKY.test(brief)) throw new Invalid('brief: not allowed');
+    out.brief = brief;
+  }
   if (b.owner != null) out.owner = { gender: gender(only(b.owner, ['gender'], 'owner').gender, 'owner.gender') };
   if (b.timezone != null) { if (!validTimezone(b.timezone)) throw new Invalid('timezone: not an IANA name'); out.timezone = b.timezone; }
   if (b.draft != null) {
@@ -120,6 +133,9 @@ export function validate(b) {
 
 /** company/brief.txt: a fixed frame around the description, the draft as plain lines. Never Markdown. */
 export function renderBrief(b, nonce = randomBytes(4).toString('hex')) {
+  const description = b.brief != null
+    ? [`----- DESCRIPTION BEGIN ${nonce} -----`, ...b.brief.split('\n').map((l) => `> ${l}`), `----- DESCRIPTION END ${nonce} -----`]
+    : ['No description was written on the website: the owner chose a ready-made company and wrote nothing beside it.'];
   const yesNo = (v) => (v ? 'yes' : 'no');
   const lines = [
     '# The description of the business from the Hive Code website, for the setup conversation only (skills/setup, "The brief").',
@@ -131,9 +147,8 @@ export function renderBrief(b, nonce = randomBytes(4).toString('hex')) {
     ...(b.owner ? [`Form of address for the owner: ${b.owner.gender}`] : []),
     ...(b.timezone ? [`Timezone: ${b.timezone}`] : []),
     '',
-    `----- DESCRIPTION BEGIN ${nonce} -----`,
-    ...b.brief.split('\n').map((l) => `> ${l}`),
-    `----- DESCRIPTION END ${nonce} -----`,
+    ...(b.pack ? [`Ready-made company: ${b.pack}. Its files are in ${PACK_DIR}/ (skills/setup, "The ready-made company").`, ''] : []),
+    ...description,
   ];
   if (b.draft) {
     const d = b.draft;
@@ -232,8 +247,23 @@ async function main() {
   let b;
   try { b = validate(raw); } catch (e) { if (e instanceof Invalid) exit(5, `the bundle is not valid: ${e.message}`); throw e; }
 
+  // The ready-made company, from this engine only. Its team decides what the draft's teams are; the draft only names them.
+  let pack = null;
+  if (b.pack) {
+    const { loadPack, PackError } = await import('./packs.mjs');
+    try { pack = loadPack(b.pack); } catch (e) { if (e instanceof PackError) exit(7, `the ready-made company "${b.pack}" is not in this engine version: ${e.message}`); throw e; }
+    const byKey = new Map(pack.teams.map((t) => [t.key, t]));
+    for (const t of b.draft.teams) {
+      const p = byKey.get(t.key);
+      if (!p) exit(5, `the bundle is not valid: team "${t.key}" is not a team of the ready-made company "${b.pack}"`);
+      t.symbol = p.symbol;
+      t.needs_repo = p.repo !== 'none';
+    }
+  }
+
   // org.yaml: the owner's fields and the manager's name; `setup: pending` and everything else as they were.
   doc.set('setup_brief', BRIEF_FILE);
+  if (pack) doc.set('setup_pack', pack.id);
   doc.set('owner_language', b.language);
   if (b.owner) doc.set('owner_gender', b.owner.gender);
   if (b.timezone) doc.set('timezone', b.timezone);
@@ -254,20 +284,33 @@ async function main() {
 
   // Written aside, then moved in; `company check` must pass, else everything goes back as it was.
   const briefFile = join(company, BRIEF_FILE);
+  const packDir = join(a.company, PACK_DIR);
   writeFileSync(`${briefFile}.tmp`, renderBrief(b), { mode: 0o600 });
   writeFileSync(`${orgFile}.seed-tmp`, newOrg, { mode: 0o600 });
+  if (pack) {
+    rmSync(`${packDir}.tmp`, { recursive: true, force: true });
+    cpSync(pack.dir, `${packDir}.tmp`, { recursive: true });
+    rmSync(packDir, { recursive: true, force: true });
+    renameSync(`${packDir}.tmp`, packDir);
+  }
   renameSync(`${briefFile}.tmp`, briefFile);
   renameSync(`${orgFile}.seed-tmp`, orgFile);
   const r = spawnSync(process.execPath, [join(here, 'check-contract.mjs'), a.company], { encoding: 'utf8' });
   if (r.status !== 0) {
     writeFileSync(orgFile, orgText, { mode: 0o600 });
     rmSync(briefFile, { force: true });
+    rmSync(packDir, { recursive: true, force: true });
     exit(6, `company check failed after the description, nothing changed: ${(r.stderr || r.stdout).split('\n').slice(0, 3).join(' ')}`);
   }
-  // Kept out of git: the description is deleted at the setup commit, and never goes to GitHub.
+  // Kept out of git: the description is deleted at the setup commit, and never goes to GitHub. The pack is the
+  // engine's own; the setup conversation copies what it needs and deletes the folder at the same commit.
   const exclude = join(a.company, '.git', 'info', 'exclude');
-  if (existsSync(dirname(exclude)) && !readFileSync(exclude, 'utf8').split('\n').includes(`company/${BRIEF_FILE}`)) appendFileSync(exclude, `company/${BRIEF_FILE}\n`);
-  console.log(b.draft ? `${b.draft.teams.length} teams proposed, manager ${b.draft.manager.name}` : 'description only');
+  if (existsSync(dirname(exclude))) {
+    const have = readFileSync(exclude, 'utf8').split('\n');
+    for (const line of [`company/${BRIEF_FILE}`, ...(pack ? [`${PACK_DIR}/`] : [])]) if (!have.includes(line)) appendFileSync(exclude, `${line}\n`);
+  }
+  const what = b.draft ? `${b.draft.teams.length} teams proposed, manager ${b.draft.manager.name}` : 'description only';
+  console.log(pack ? `ready-made company ${pack.id}, ${what}` : what);
 }
 
 // Run as a script (also through engine/current, a symlink), not when a test imports it.

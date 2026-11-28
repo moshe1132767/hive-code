@@ -12,6 +12,7 @@ What the installer copies to `COMPANY_HOME` (default `~/company`) for a new comp
 | `company/modes/night.md` | Night mode |
 | `memory/` | `README.md`, a basic design book, conventions, and a `machines.md` template |
 | `examples/` | A project charter, identity dossiers, a probe, and what to add to `org.yaml` |
+| `packs/` | Ready-made companies. Not copied: the installer copies only the one a website code names, to `pack/` ([packs/README.md](packs/README.md)) |
 
 **What checks it:** `npm run check:starter` (inside CI's `npm run check:contract`). As long as `setup: pending` is there, the check accepts an empty owner name and timezone. At the end of the setup conversation the manager deletes that line, and from then on they are required.
 
