@@ -7,6 +7,7 @@
 //   POST /v1/handoffs              {identity, target?, url?, what?, need?, ttl_min?} → {handoff, link, inbox_id} | 409 {busy}
 //   GET  /v1/handoffs/<id>?wait=ms  long-poll until it ends (browser_ask_user's wake-up, B.9)
 //   POST /v1/handoffs/<id>/end     {state: done|cancelled, final_url?}  (the worker's page watcher saw it done)
+//   POST /v1/forge {identity, shift, op, cwd|repo, …} → `company pr|issue|repo` in a company with no GitHub (forge.ts)
 // Served on the unix socket <state>/hq.sock (0600, no token: filesystem permissions are the auth) and
 // on the TCP API behind the token. Every op is stored first (ops table), then applied.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -34,6 +35,8 @@ import type { ShowArgs, ShowResult } from './artifacts.ts';
 import { UploadError } from './uploads.ts';
 import { CODEX_LABEL, CODEX_MODEL_LABEL } from './codex-quota.ts';
 import { needsToLabels } from './nodes.ts';
+import { ForgeError } from './forge.ts';
+import { parseForgeUrl } from './pr-url.ts';
 
 const OPS: ReadonlySet<OpName> = new Set(['show', 'tell', 'ask', 'remember', 'handoff', 'status', 'open_team', 'close_team', 'request_go', 'open_ticket', 'compose_home', 'withdraw_ask', 'withdraw_go']);
 
@@ -213,7 +216,7 @@ export class Ingest {
         // The title is what a notification and the widget say: his words, never "GO: …" (owner, 08/11).
         const headline = s(a.headline)?.trim() || goHeadline(s(a.action), what);
         // The body is shown as is (the chat card, Telegram): the PR goes in links, the risk in his words.
-        const links = requestGoLinks(a, this.repoOfWorker(e.identity));
+        const links = requestGoLinks(a, this.repoOfWorker(e.identity), (repo, n) => this.hq.awaiting.prUrl(repo, n));
         const risk = s(a.risk) ? `סיכון: ${RISK_HE[String(a.risk)] ?? String(a.risk)}` : '';
         const item = inbox.add({ kind: 'go', from_identity: e.identity, title: headline.slice(0, 200), blocking: true,
           urgency: a.risk === 'high' ? 'urgent' : 'normal', ref: e.id, dedupe_key: `op:${e.id}`, headline,
@@ -664,7 +667,7 @@ export class Ingest {
     if (!url) return false;
     const path = url.pathname;
     const handoff = /^\/v1\/handoffs(?:\/(h-[0-9a-f]+)(\/end)?)?$/.exec(path);
-    if (!handoff && (req.method !== 'POST' || (path !== '/v1/ops' && path !== '/v1/recall' && path !== '/v1/access' && path !== '/v1/resources' && path !== '/v1/lease'))) return false;
+    if (!handoff && (req.method !== 'POST' || (path !== '/v1/ops' && path !== '/v1/recall' && path !== '/v1/access' && path !== '/v1/resources' && path !== '/v1/lease' && path !== '/v1/forge'))) return false;
     let status = 200, out: unknown;
     try {
       if (handoff) {
@@ -675,10 +678,11 @@ export class Ingest {
       }
       else {
         const body = await readBody();
-        out = path === '/v1/ops' ? await this.receive(body) : path === '/v1/resources' ? { text: this.hq.resources.text() } : path === '/v1/access' ? await this.hq.access.request(body) : path === '/v1/lease' ? await this.hq.leases.request(body) : await this.recallWithFiles(body);
+        out = path === '/v1/ops' ? await this.receive(body) : path === '/v1/resources' ? { text: this.hq.resources.text() } : path === '/v1/access' ? await this.hq.access.request(body) : path === '/v1/lease' ? await this.hq.leases.request(body)
+          : path === '/v1/forge' ? { ok: true, ...(await this.hq.forge.request(body)) } : await this.recallWithFiles(body);
       }
     } catch (e) {
-      status = e instanceof IngestError || e instanceof HandoffError || e instanceof AccessError || e instanceof LeaseError ? e.status : (e as { status?: number }).status ?? 500;
+      status = e instanceof IngestError || e instanceof HandoffError || e instanceof AccessError || e instanceof LeaseError || e instanceof ForgeError ? e.status : (e as { status?: number }).status ?? 500;
       out = { ok: false, error: (e as Error).message, ...(e instanceof IngestError && e.he ? { reason: e.he } : {}),
         ...(e instanceof HandoffError && e.busy ? { busy: e.busy } : {}) };
     }
@@ -739,11 +743,12 @@ export function taskSummary(v: unknown): string | null {
 /** The links of a GO: its report and PR. A bare PR number becomes a link in the worker's project repo, when it has one. */
 const RISK_HE: Record<string, string> = { low: 'נמוך', medium: 'בינוני', high: 'גבוה' };
 
-function requestGoLinks(a: Record<string, unknown>, repo: string | null): InboxLink[] {
-  const https = (v: unknown) => (typeof v === 'string' && /^https:\/\/\S+$/.test(v.trim()) ? v.trim() : null);
+function requestGoLinks(a: Record<string, unknown>, repo: string | null,
+  prUrl: (repo: string, n: string) => string = (r, n) => `https://github.com/${r}/pull/${n}`): InboxLink[] {
+  const https = (v: unknown) => (typeof v === 'string' && /^https?:\/\/\S+$/.test(v.trim()) && (/^https:/.test(v.trim()) || parseForgeUrl(v)) ? v.trim() : null);
   const report = https(a.report);
   const n = prNumber(a.pr);
-  const pr = https(a.pr) ?? (n && repo ? `https://github.com/${repo}/pull/${n}` : null);
+  const pr = https(a.pr) ?? (n && repo ? prUrl(repo, n) : null);
   return [...(report ? [{ kind: 'report' as const, url: report }] : []), ...(pr ? [{ kind: 'pr' as const, url: pr }] : [])];
 }
 

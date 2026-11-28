@@ -845,7 +845,7 @@ export class ShiftManager extends EventEmitter<ShiftEvents> {
       this.store.emit('shift.no_identity', identity, { shift: shiftId });
     }
     return writeSystemPrompt(shiftDir(this.paths, shiftId), buildSystemPrompt(this.cfg.companyDir, row ?? unknownIdentity(identity), this.cfg.managerId,
-      row?.reports_to ? getIdentity(this.store, row.reports_to) : undefined));
+      row?.reports_to ? getIdentity(this.store, row.reports_to) : undefined, this.cfg.git?.mode));
   }
 
   /** Bounded, read-only handover. Original sessions and the full mailbox remain intact. */

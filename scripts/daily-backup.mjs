@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-// A recoverable daily pair: online SQLite snapshot and the company repository, including local work.
-import { mkdirSync, readdirSync, renameSync, rmSync, chmodSync, statfsSync, lstatSync, writeFileSync, existsSync } from 'node:fs';
+// A recoverable daily pair: online SQLite snapshot and the company repository, including local work. A company with no
+// GitHub (hq.config.json git.mode = local) also keeps its code in hq's forge (<forgeDir>/<name>.git): a bundle of each.
+import { mkdirSync, readdirSync, renameSync, rmSync, chmodSync, statfsSync, lstatSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join, resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -13,6 +15,15 @@ function treeBytes(path, root = path, backupRoot = '') {
   if (info.isSymbolicLink()) return 0;
   if (!info.isDirectory()) return info.size;
   return readdirSync(path).reduce((sum, name) => sum + (CACHES.has(name) || (path === root && name === '.git') ? 0 : treeBytes(join(path, name), root, backupRoot)), 0);
+}
+/** The bare repos of a local company's forge (hq config git.forgeDir, default ~/forge); none for a GitHub company. */
+export function forgeRepos(state) {
+  let git = {};
+  try { git = JSON.parse(readFileSync(join(state, 'hq.config.json'), 'utf8')).git ?? {}; } catch { return []; }
+  if (git.mode !== 'local') return [];
+  const dir = resolve(String(git.forgeDir ?? join(homedir(), 'forge')).replace(/^~(?=\/|$)/, homedir()));
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).filter((f) => f.endsWith('.git') && /^[A-Za-z0-9][A-Za-z0-9._-]*\.git$/.test(f)).sort().map((f) => join(dir, f));
 }
 export async function dailyBackup(state, company, now = new Date(), options = {}) {
   const root = join(state, 'daily-backups');
@@ -40,6 +51,13 @@ export async function dailyBackup(state, company, now = new Date(), options = {}
     const underCompany = relative(resolve(company), resolve(root));
     if (underCompany && !underCompany.startsWith('..')) excludes.push(`--exclude=./${underCompany}`);
     execFileSync('tar', ['-czf', join(temp, 'company.tar.gz'), ...excludes, '-C', company, '.'], { stdio: 'pipe' });
+    // The forge of a company with no GitHub: every repo whole (all branches), as `git clone <bundle>` restores it.
+    for (const bare of options.forgeRepos ?? forgeRepos(state)) {
+      const refs = execFileSync('git', ['-C', bare, 'for-each-ref', '--count=1', '--format=%(refname)'], { encoding: 'utf8' }).trim();
+      if (!refs) continue;
+      mkdirSync(join(temp, 'forge'), { recursive: true, mode: 0o700 });
+      execFileSync('git', ['-C', bare, 'bundle', 'create', join(temp, 'forge', `${bare.split('/').pop().slice(0, -4)}.bundle`), '--all'], { stdio: 'pipe' });
+    }
     // A complete previous snapshot stays intact if any command above fails.
     // Unique suffix permits multiple successful backups on the same day without deleting first.
     const dest = `${out}-${now.getTime()}`;

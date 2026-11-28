@@ -76,3 +76,16 @@ A worker outlives its sessions. When a session ends (the task is done, the conte
 ## More than one machine
 
 Additional machines can join as worker hosts. They run shifts only; `hq` stays on the main server and sends them work over SSH.
+
+## A company with no GitHub
+
+A hosted company has no GitHub account at all (`hq.config.json` `git.mode: local`, from `install.sh --git local`). Its owner connects only Claude. hq is then the company's forge (`packages/hq/src/forge.ts`):
+
+- **Repos.** Each repo is a bare repository under `~/forge/<name>.git`, called `local/<name>`, with its checkout in `~/projects/<name>`. The contract's repo is `local/company`, which is COMPANY_HOME's `origin`. A new company starts with `local/workspace`, the project of every team that needs a repository. Since `origin` is a real git remote, worktrees, `git fetch origin` and `git push` work as they do with GitHub.
+- **PRs and reviews.** A PR is a pushed branch with a title and a body. Its comments carry the reviews, in the same `reviewed: <sha>` / `**Decision: approve**` shape that the merge gate reads on GitHub (`verdictFor`, `packages/shared/src/review-verdict.ts`).
+- **CI.** The check is the charter's CI command (`commands.ci`, or else `install` then `test`). hq runs it on the PR's head commit, in a clean worktree. For `local/company` the check is the contract check. A charter with no such command, or with `ci: none`, has no check, and the review is the gate.
+- **Merging.** The merge is a squash onto main, done by hq in the bare repo. It is refused without an approve on the head commit and a green check, exactly as `gh pr merge` is. A merged contract PR is fast-forwarded into COMPANY_HOME at once.
+- **Tickets and links.** `open_ticket` and the night queue read the forge's tickets. A PR link opens a read-only page at `<origin>/hq/forge/local/<name>/pull/<n>?k=…`, where the `k` is the link's own capability.
+- **How workers use it.** Workers run `company pr create|view|diff|comment|checks|merge|list|close`, `company issue …` and `company repo create|list` (`scripts/company-forge.mjs`), over `hq.sock`. A hook refuses `gh` and points to the local command instead.
+- **Backups.** The daily backup bundles every forge repo next to `hq.db` and the company bundle.
+

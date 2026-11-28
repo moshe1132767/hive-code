@@ -8,6 +8,7 @@ import { projectLead } from './org.ts';
 import { openedBy } from './open-tasks.ts';
 import { releaseStuck } from './awaiting.ts';
 import { recordedTaskPrs } from './task-prs.ts';
+import { isLocalRepo, parseForgeUrl } from './pr-url.ts';
 import { readCharter } from './workspace.ts';
 
 export const TASK_STAGES = ['proposal', 'development', 'review', 'approval', 'released'] as const;
@@ -100,7 +101,7 @@ export function taskPrUrls(hq: Hq, task: TaskRow, repo?: string | null): string[
     const checkouts = readCharter(hq.cfg.companyDir, task.project)?.checkouts;
     const selected = (JSON.parse(task.labels) as string[]).find((l) => l.startsWith('repo:'))?.slice(5);
     repo ??= (selected ? checkouts?.find((c) => c.name === selected) : checkouts?.[0])?.repo;
-    if (repo) urls.add(`https://github.com/${repo}/pull/${task.pr!.replace('#', '')}`);
+    if (repo) urls.add(isLocalRepo(repo) ? hq.forge.prUrl(repo, task.pr!.replace('#', '')) : `https://github.com/${repo}/pull/${task.pr!.replace('#', '')}`);
   }
   return [...urls];
 }
@@ -203,6 +204,8 @@ export class TaskCatalog {
   readBranches = async (repo: string): Promise<{ url: string; head: string }[]> => {
     // The latest 200 open PRs, and the latest 200 of any state: an open task's PR stays known while its repo has
     // fewer than 200 open, however many were closed since.
+    // A company with no GitHub: the repo's PRs are in hq's own forge (forge.ts).
+    if (isLocalRepo(repo)) return this.hq.forge.branchPrs(repo);
     const read = async (state: string) => JSON.parse((await exec('gh', ['pr', 'list', '--repo', repo, '--state', state, '--limit', '200', '--json', 'url,headRefName'], { timeout: 8000, maxBuffer: 4 * 1024 * 1024 })).stdout) as { url: string; headRefName: string }[];
     const [open, all] = await Promise.all([read('open'), read('all')]);
     return [...new Map([...all, ...open].map((p) => [p.url, { url: p.url, head: p.headRefName }])).values()];
@@ -241,6 +244,9 @@ export class TaskCatalog {
   }
   // Read-only GitHub lookup, independent of scheduler/board. No writes to GitHub, tasks or worker state.
   readPr = async (url: string, check: string | null): Promise<PrEvidence> => {
+    // A local forge's PR answers in the same shape as `gh pr view --json`; its one check is the forge's own.
+    const local = parseForgeUrl(url) ? await this.hq.forge.viewByUrl(url) : null;
+    if (local) return prEvidence(local, this.hq.store.now(), null);
     const { stdout } = await exec('gh', ['pr', 'view', url, '--json', 'url,number,createdAt,state,isDraft,headRefOid,mergedAt,reviews,comments,statusCheckRollup'], { timeout: 4000, maxBuffer: 1024 * 1024 });
     return prEvidence(JSON.parse(stdout), this.hq.store.now(), check);
   };

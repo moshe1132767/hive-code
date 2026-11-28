@@ -8,6 +8,29 @@ import { LANGUAGE_NAME, loadNames, OWNER } from '@company/shared';
 import type { CompanyNames } from '@company/shared';
 import type { IdentityRow } from './org.ts';
 import { readCharter } from './workspace.ts';
+import type { GitMode } from './config.ts';
+
+/**
+ * A company with no GitHub (config git.mode = local, forge.ts): what every shift there needs to know, once. Its repos are
+ * hq's own, and `company pr` replaces `gh pr` (same steps, same review shape, same gate).
+ */
+export function localGitRules(): string {
+  return [
+    '## This company\'s code: no GitHub',
+    '',
+    'This company has no GitHub, and its owner never needs an account there. Every repository is local: `company repo list` shows them '
+      + '(`local/<name>`, a checkout in `~/projects/<name>` whose `origin` is a repository hq keeps; the contract\'s is `local/company`, '
+      + 'COMPANY_HOME). Branches, worktrees, `git fetch origin` and `git push -u origin <branch>` work as usual. Where the company\'s files say `gh pr`, use `company pr`:',
+    '- `company pr create --title "<title>" --body-file -` (the body on stdin), from the task\'s worktree: it pushes the branch and prints the PR\'s link.',
+    '- `company pr view [<n>] [--json <fields>]`, `company pr diff [<n>]`, `company pr list`: what the PR is and what it changes.',
+    '- `company pr comment <n> --body-file -`: a comment, and the review: `reviewed: <sha>` and the decision line, exactly as skills/reviewer writes it.',
+    '- `company pr checks <n> [--watch]`: the check, the charter\'s CI command (`commands.ci`, else `install` then `test`), run by hq on the PR\'s last commit. '
+      + 'A repo with no such command has nothing to wait for: the review is the gate.',
+    '- `company pr merge <n>`: a squash onto main and the branch deleted. It is refused without an approve on the last commit and a green check, as a merge always is.',
+    '- Tickets: `open_ticket` as usual; `company issue list` reads them. A new repository: `company repo create <name> --description "<one line>"`.',
+    'Never use `gh`, never create GitHub accounts or repositories, and never mention GitHub to the owner. To the owner it is "a change" and "checked by another worker".',
+  ].join('\n');
+}
 
 const read = (p: string): string | null => (existsSync(p) ? readFileSync(p, 'utf8').trim() : null);
 
@@ -75,15 +98,19 @@ function howWeTalk(i: IdentityRow, managerId: string, n: CompanyNames): string {
  * skills, by absolute path since the worker runs in another project's checkout. A standing worker (open_team
  * `assignee`) gets them with its task, and writes a handoff before closing: its next task starts from it.
  */
-export function taskSteps(project: string | null, companyDir: string, o: { standing?: boolean; opener?: string } = {}): string[] {
+export function taskSteps(project: string | null, companyDir: string, o: { standing?: boolean; opener?: string; git?: GitMode } = {}): string[] {
   const ch = project ? readCharter(companyDir, project) : null;
   const skill = (name: string) => `\`${join(companyDir, 'skills', name, 'SKILL.md')}\``;
-  const ci = ch?.ciCheck ? `the charter's CI check (\`${ch.ciCheck}\`)` : "the charter's CI check (`ci_check`)";
+  const local = o.git === 'local';
+  const ci = local ? 'the check (`company pr checks <n> --watch`; none when the charter has no CI command)'
+    : ch?.ciCheck ? `the charter's CI check (\`${ch.ciCheck}\`)` : "the charter's CI check (`ci_check`)";
   const review = ch?.mergeInstructions
     ? ch.mergeInstructions.map((m, n) => `${n === 0 ? "Review and merge by the project's charter, not by the company skills. " : ''}${m}`)
     : [
-      `An independent review in a clean context, by ${skill('reviewer')} (a subagent without edit tools). Fix what came up, then one narrow review of the diff of the fixes only, and that's it (the "Rounds" section there).`,
-      `Merge yourself: \`gh pr merge --squash --delete-branch\`, only when the review approved and ${ci} is green. By ${skill('ship')}.`,
+      `An independent review in a clean context, by ${skill('reviewer')} (a subagent without edit tools). Fix what came up, then one narrow review of the diff of the fixes only, and that's it (the "Rounds" section there).`
+        + (local ? ' The reviewer reads `company pr view <n>` and `company pr diff <n>`, and posts with `company pr comment <n> --body-file -`.' : ''),
+      local ? `Merge yourself: \`company pr merge <n>\`, only when the review approved and ${ci} is green. By ${skill('ship')}.`
+        : `Merge yourself: \`gh pr merge --squash --delete-branch\`, only when the review approved and ${ci} is green. By ${skill('ship')}.`,
     ];
   const dr = ch?.designReview;
   if (dr) {
@@ -106,7 +133,7 @@ export function taskSteps(project: string | null, companyDir: string, o: { stand
     + `Only what truly waits on ${P.him} and blocks: a suggestion, an "if you feel like it" check or something no longer relevant does not go in \`awaiting\`; it goes in the \`tell\`.`;
   const steps = [
     'Work in the worktree from the task message ("Where you work"): hq opened it for you from the charter\'s checkout, on its own branch, and it is your cwd. Do not open another worktree, do not remove it (hq preserves and removes it on close), and do not touch the main checkout. Only if the message has no worktree: `git fetch origin <default_branch>` then `git worktree add -b <branch> .worktrees/<task> origin/<default_branch>` from inside the repo, not from the local `main`, which may lag.',
-    `A PR with \`gh\`. The PR body in ${lang}.`,
+    local ? `A PR with \`company pr create\` (this company has no GitHub). The PR body in ${lang}.` : `A PR with \`gh\`. The PR body in ${lang}.`,
     ...review,
     o.standing
       ? `Report in a sentence or two with \`tell\` ${to} (with the PR link), write a \`handoff\` (what was done, what is left, what you learned), then \`status\` with \`state: "done"\` and \`summary\`: ${done} That closes the task and the shift. Your next task starts in a clean session, from your dossier, the memory and the handoff.`
@@ -118,12 +145,12 @@ export function taskSteps(project: string | null, companyDir: string, o: { stand
   return steps.map((x, n) => `${n + 1}. ${x}`);
 }
 
-function taskWorker(i: IdentityRow, companyDir: string): string {
+function taskWorker(i: IdentityRow, companyDir: string, git: GitMode): string {
   return [
     `# You are ${i.name}${i.title ? `, ${i.title}` : ''}, on a task team (\`${i.id}\`)`,
     '',
     `A one-off task team${i.project ? ` in the project \`${i.project}\`` : ''}. The task comes in the first message. Do it by the project's charter:`,
-    ...taskSteps(i.project, companyDir),
+    ...taskSteps(i.project, companyDir, { git }),
   ].join('\n');
 }
 
@@ -147,18 +174,19 @@ function helperWorker(i: IdentityRow, n: CompanyNames): string {
 export const HELPER_TEAM = 'personal';
 
 /** Compose L0 (identity) + L1 (company.md, directives.md, project charter). `opener` = the identity `i` reports to. */
-export function buildSystemPrompt(companyDir: string, i: IdentityRow, managerId: string, opener?: IdentityRow): string {
+export function buildSystemPrompt(companyDir: string, i: IdentityRow, managerId: string, opener?: IdentityRow, git: GitMode = 'github'): string {
   const parts: string[] = [];
   const names = loadNames(companyDir, managerId);
   const dossier = read(join(companyDir, 'identities', `${i.id}.md`));
   if (dossier) {
     parts.push(`# Your identity\n\nYou are ${i.name}${i.title ? `, ${i.title}` : ''} (identity: \`${i.id}\`) in ${names.owner.name}'s agent company. This is your dossier:\n\n${dossier}`);
   } else if (i.team_kind === 'task' || i.source === 'runtime') {
-    parts.push(!i.project && opener?.team === HELPER_TEAM ? helperWorker(i, names) : taskWorker(i, companyDir));
+    parts.push(!i.project && opener?.team === HELPER_TEAM ? helperWorker(i, names) : taskWorker(i, companyDir, git));
   } else {
     parts.push(`# Your identity\n\nYou are ${i.name}${i.title ? `, ${i.title}` : ''} (identity: \`${i.id}\`) in ${names.owner.name}'s agent company.`);
   }
   parts.push(howWeTalk(i, managerId, names));
+  if (git === 'local') parts.push(localGitRules());
   const company = read(join(companyDir, 'company.md'));
   if (company) parts.push(company);
   const directives = read(join(companyDir, 'directives.md'));

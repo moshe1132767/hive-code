@@ -74,7 +74,9 @@ class _SetupScreenState extends State<SetupScreen> {
   int step = 0, page = 0;
   bool notificationsAllowed = true;
   bool accepted = false, busy = false, error = false, repoError = false, more = true;
-  final checks = <String, bool?>{'claude': null, 'github': null};
+  /// A company with no GitHub (hq's git.mode local): no GitHub row and no repository picker; hq picks the workspace.
+  bool get localGit => widget.initial['git_mode'] == 'local';
+  late final checks = <String, bool?>{'claude': null, if (!localGit) 'github': null};
   final checking = <String>{};
   final selected = <String>{};
   final repos = <Map<String, dynamic>>[];
@@ -88,7 +90,7 @@ class _SetupScreenState extends State<SetupScreen> {
     selected.addAll((widget.initial['selected'] as List? ?? []).cast<String>());
     if (widget.initial['started'] == true) { step = 3; }
     else if (widget.initial['consent'] == true) { step = 1; accepted = true; }
-    if (step == 1) { check('claude'); check('github'); }
+    if (step == 1) checkAll();
     restore();
     refreshPermission();
   }
@@ -122,6 +124,7 @@ class _SetupScreenState extends State<SetupScreen> {
     try { await operation(); } catch (_) { if (mounted) setState(() => error = true); }
     finally { if (mounted) setState(() => busy = false); }
   }
+  void checkAll() { for (final service in checks.keys) { check(service); } }
   Future<void> check(String service) async {
     if (checking.contains(service)) return;
     setState(() => checking.add(service));
@@ -149,7 +152,7 @@ class _SetupScreenState extends State<SetupScreen> {
     if (!mounted) return;
     setState(() => step = 1);
     await saveDraft();
-    check('claude'); check('github');
+    checkAll();
   });
   Future<void> persistSelection() async {
     if (selected.isEmpty) return;
@@ -180,6 +183,7 @@ class _SetupScreenState extends State<SetupScreen> {
     }
     final primary = switch (step) {
       0 => FilledButton(key: const Key('setup-continue'), onPressed: accepted && !busy ? consent : null, child: Text(l.setupContinue)),
+      1 when localGit => FilledButton(key: const Key('setup-start'), onPressed: !busy && checks.values.every((v) => v == true) ? start : null, child: Text(l.setupStart)),
       1 => FilledButton(onPressed: !busy && checks.values.every((v) => v == true) ? () { setState(() => step = 2); saveDraft(); if (page == 0) loadRepos(); } : null, child: Text(l.setupContinue)),
       2 => FilledButton(key: const Key('setup-start'), onPressed: selected.isEmpty || busy ? null : start, child: Text(l.setupStart)),
       _ => FilledButton(onPressed: openConversation, child: Text(l.setupOpenConversation)),
@@ -213,7 +217,8 @@ class _SetupScreenState extends State<SetupScreen> {
           ],
           if (step == 1) ...[
             ListTile(contentPadding: EdgeInsets.zero, leading: const Ic('check_circle'), title: Text(l.setupServer)),
-            connection('claude', l.setupClaude, l.setupClaudeHint), connection('github', l.setupGithub, l.setupGithubHint),
+            connection('claude', l.setupClaude, l.setupClaudeHint),
+            if (!localGit) connection('github', l.setupGithub, l.setupGithubHint),
           ],
           if (step == 2) ...[
             TextField(decoration: InputDecoration(labelText: l.setupFindRepo, prefixIcon: const Ic('search')), controller: search, onChanged: (v) { query = v; saveDraft(); setState(() {}); }),

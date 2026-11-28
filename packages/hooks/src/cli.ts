@@ -9,6 +9,7 @@ import { checkToolUse, companySetupPending } from './guard.ts';
 import { checkAuthority } from './authority.ts';
 import { HEAVY_EVENT, heavyReminder } from './heavy.ts';
 import { checkMerge, detectMerges } from './merge.ts';
+import { checkLocalGh } from './forge-gate.ts';
 import { appendSpool, mkdirp, UNKNOWN_SHIFT } from './spool.ts';
 
 // Last-resort guard: a hook must never hold up the turn.
@@ -83,6 +84,8 @@ async function main(): Promise<void> {
       reason = checkToolUse((payload ?? {}) as object, { repo: process.env[ENV.repo], company: process.env[ENV.home], identity: process.env[ENV.identity],
         setupPending: companySetupPending(process.env[ENV.home]) });
     } catch (e) { logError('guard', e); }
+    // A company with no GitHub: `gh` has nothing to talk to, `company pr` is the way (forge-gate.ts).
+    if (!reason) try { reason = checkLocalGh(payload, stateRoot); } catch (e) { logError('forge-gate', e); }
     if (!reason) reason = await mergeGate(payload);
     if (!reason) {
       // Stage 4 of resource management: a reminder, never a block. The event is how the false-positive rate is measured.

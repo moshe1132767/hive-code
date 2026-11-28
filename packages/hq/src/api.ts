@@ -5,7 +5,8 @@ import { artifactInfo, ARTIFACT_LINK_TTL } from './artifacts.ts';
 import { listFiles } from './files.ts';
 import { productPreferences } from './i18n.ts';
 // HTTP + WebSocket API on 127.0.0.1 (B.8). Token auth on everything except GET /health (heartbeat), the
-// pairing page GET /pair and GET /.well-known/assetlinks.json (pairing.ts), and
+// pairing page GET /pair and GET /.well-known/assetlinks.json (pairing.ts), a local forge's PR page GET /forge/… (its link
+// carries its own capability, forge.ts), and
 // /api/auth/* (getting a device token: passkey or pairing code, auth.ts). A token is either hq's own
 // api-token (stays on the server) or a device token. The app uses this through Caddy; mcp-company and
 // hooks use it for writes (idempotent by msg_id). POST /api/dictate/transcribe streams to dictate-server (dictate.ts).
@@ -654,6 +655,15 @@ export async function startApi(hq: Hq, token: string, host: string, port: number
         const { status, html } = pairPage(req, url, hq.cfg.auth.appUrl, hq.cfg.appPackage, apkAvailable(hq.cfg.appReleaseDir));
         res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
           'x-frame-options': 'DENY', 'x-robots-tag': 'noindex, nofollow' });
+        return res.end(html);
+      }
+      // A local forge's PR or ticket (forge.ts, a company with no GitHub): a read-only page for the link in the app. The
+      // capability is the link's own `k`, as an artifact's token is in its path; a wrong or missing one is a plain 404.
+      const forgePage = req.method === 'GET' ? /^\/forge\/(local\/[A-Za-z0-9][A-Za-z0-9._-]{0,63})\/(pull|issues)\/(\d+)$/.exec(url.pathname) : null;
+      if (forgePage) {
+        const { status, html } = await hq.forge.page(forgePage[1]!, forgePage[2] as 'pull' | 'issues', Number(forgePage[3]), url.searchParams.get('k'));
+        res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+          'x-frame-options': 'DENY', 'x-robots-tag': 'noindex, nofollow', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" });
         return res.end(html);
       }
       if (req.method === 'GET' && url.pathname === '/.well-known/assetlinks.json') {

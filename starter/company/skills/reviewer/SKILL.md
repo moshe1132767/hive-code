@@ -66,6 +66,14 @@ reviewed: <headRefOid>
 - **changes:** at least one high or medium finding. After the fix there is one narrow review on the diff of the fixes, and after it no further round ([rounds](#rounds-one-full-one-narrow)).
 - Return to whoever opened you the decision and the number of findings per severity, in one line.
 
+## In a company with no GitHub
+
+When the company's repos are local (`local/<name>`, the system prompt says "no GitHub"), the steps are the same with `company pr` in place of `gh pr`:
+
+- **Read the PR:** `company pr view <n> --json title,body,headRefName,baseRefName,headRefOid,files` and `company pr diff <n>`. To run the tests, check the branch out in a worktree of your own: `git fetch origin && git worktree add --detach .worktrees/review-<n> origin/<headRefName>` from inside the checkout, and remove it when you are done.
+- **Post the review:** `company pr comment <n> --body-file -`, with the same comment on stdin (`<<'EOF'`): the `reviewed: <headRefOid>` line and the decision line exactly as above. The merge gate reads them the same way.
+- Never mention GitHub, in the comment or to the owner.
+
 ## Rules
 
 - Every finding has a location and evidence. "I think" without evidence is not a finding.

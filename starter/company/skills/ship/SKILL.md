@@ -61,6 +61,17 @@ Rollback: <the command or the previous version, and how long it takes>
 - After the deploy: check that the service answers, and that the project's probes pass (when they exist). Report in one line.
 - **The deploy reports to hq** what went in: `POST /api/deploys` with `project`, `sha`, `target` and `prs` (PR numbers in the project's repo) or `tasks` (task ids). Tasks that waited for the deploy leave "What to check". The project calls this from its deploy script, or the worker reports manually after a deploy. A task that now needs checking in production moves to `check` in `close_team`.
 
+## In a company with no GitHub
+
+When the company's repos are local (`local/<name>`, the system prompt says "no GitHub"), every step above holds, with these commands:
+
+- **PR:** commit, then `company pr create --title "<title>" --body-file -` (the body on stdin, in the owner's language). It pushes the branch itself and prints the PR's link.
+- **Review:** the reviewer reads `company pr view <n>` and `company pr diff <n>`, and posts with `company pr comment <n> --body-file -`. A `fixed-after-narrow: <headRefOid>` comment goes the same way.
+- **CI:** the check is the charter's CI command (`commands.ci`, else `install` then `test`), which hq runs on the PR's latest commit in a clean worktree: `company pr checks <n> --watch`. On a failure it prints the end of the output: fix, push, and wait again (`--rerun` runs a failed check again on the same commit). A charter with no such command, or `ci: none`, has nothing to wait for: the review is the gate.
+- **Merge:** `company pr merge <n>`: a squash onto main, and the branch deleted. It is refused without an approve on the latest commit and a green check, exactly as `gh pr merge` is.
+- **A ticket:** `open_ticket` as usual; `company issue list` and `company issue close <n>` for the rest.
+- Never use `gh`, never open a GitHub account or repo, and never mention GitHub to the owner.
+
 ## What we do not do
 
 - Do not merge without approve (or `fixed-after-narrow` after the narrow review) and without a green `ci_check` on the latest commit.

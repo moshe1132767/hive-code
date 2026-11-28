@@ -46,10 +46,10 @@ The owner does not open sessions, does not wake workers and does not explain rul
 Every project works like this, unless its charter writes a deviation with a reason.
 
 1. **A branch and a directory per task.** hq opens them in the charter's checkout (`checkouts`): `<repo>/.worktrees/<task>` on a new branch, and runs the shift there. On close it saves uncommitted work to `refs/company/preserved/<task>` and removes without `--force`. Do not work on `main`.
-2. **A PR for every change.**
+2. **A PR for every change.** (`gh pr create`; in a company with no GitHub, `company pr create`.)
 3. **Independent review.** A worker who did not write the code, in a clean context, without edit tools ([skills/reviewer](skills/reviewer/SKILL.md)). The reviewer gets the PR, the charter and the project's lessons. One full review, fixes, and one narrow review on the diff of the fixes, and that is it. A new finding in the narrow review that does not come from the fixes is opened as a ticket and does not block. New code after approval gets its own review ([rounds](skills/reviewer/SKILL.md#rounds-one-full-one-narrow)).
-4. **Green CI.** The check is the charter's `ci_check`, on the PR's latest commit.
-5. **The worker merges by itself** (`gh pr merge --squash --delete-branch`) when the review approved and CI is green. Do not wait for the manager. The owner can choose in setup that a merge waits for his or her approval, and that is written in the charter as a deviation: `merge: owner-approve`, and `merge_instructions` that tell the worker to ask for approval with `ask` before merging.
+4. **Green CI.** The check is the charter's `ci_check`, on the PR's latest commit. In a company with no GitHub it is the charter's CI command, which hq runs on that commit (`company pr checks`).
+5. **The worker merges by itself** (`gh pr merge --squash --delete-branch`; with no GitHub, `company pr merge`) when the review approved and CI is green. Do not wait for the manager. The owner can choose in setup that a merge waits for his or her approval, and that is written in the charter as a deviation: `merge: owner-approve`, and `merge_instructions` that tell the worker to ask for approval with `ask` before merging.
 6. **To production only after the owner's GO.** A GO request comes with a summary: what goes in, what the risk is, and how to roll back ([skills/ship](skills/ship/SKILL.md)).
 7. **Model:** the strongest for everyone, for now.
 8. **A worker that finished a task does not take another task.** A new, clean worker is opened. What it learned goes into the project's memory.

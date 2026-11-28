@@ -84,6 +84,16 @@ void main() {
     expect(api.starts, 1); expect(find.text('Open conversation'), findsOneWidget);
     expect(api.calls.indexOf('POST /api/setup/projects'), lessThan(api.calls.indexOf('POST /api/setup/start')));
   });
+  testWidgets('a company with no GitHub: only Claude is checked, no repository picker, start goes straight on', (tester) async {
+    final api = SetupApi(); addTearDown(api.client.close);
+    await productApp(tester, home: SetupScreen(client: api.client, initial: {...initial, 'consent': true, 'git_mode': 'local'}, onDone: () {}));
+    expect(find.text('Claude'), findsOneWidget);
+    expect(find.text('GitHub'), findsNothing);
+    expect(api.calls.where((c) => c.endsWith('/api/setup/check')).length, 1);
+    await tester.tap(find.byKey(const Key('setup-start'))); await tester.pumpAndSettle();
+    expect(api.starts, 1); expect(find.text('Open conversation'), findsOneWidget);
+    expect(api.calls.any((c) => c.contains('/api/setup/repos') || c.contains('/api/setup/projects')), isFalse);
+  });
   testWidgets('pairing existing company reaches its content without setup', (tester) async {
     final api = SetupApi(); addTearDown(api.client.close);
     await productApp(tester, home: SetupGate(client: api.client, child: const Scaffold(body: Text('Existing company'))));
