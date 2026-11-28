@@ -560,9 +560,17 @@ export function buildRoutes(hq: Hq): [string, RegExp, Handler][] {
   });
   // Answers { askId, url }: the link goes out as an hq ask and back to the caller, so the app's setup can walk him through it.
   // `rebind: true` lets an open account (a hosted company's) end up on another Claude account.
+  // `background: true` (company claim, as a hosted room is handed to its owner): started and not waited for, so the app's
+  // "Connect Claude" finds its link ready; the link itself comes back only on the app's own call.
   route('POST', '/api/accounts/:name/login', async ({ params, body }) => {
     const b = await body();
-    try { return await hq.accounts.startLogin(decodeURIComponent(params[0]!), undefined, 0, b.rebind === true); }
+    const name = decodeURIComponent(params[0]!);
+    if (b.background === true) {
+      if (!hq.accounts.get(name)) throw new HttpError(404, 'no such account');
+      hq.store.bg(hq.accounts.startLogin(name), 'accounts.login');
+      return { started: true };
+    }
+    try { return await hq.accounts.startLogin(name, undefined, 0, b.rebind === true); }
     catch (e) { throw new HttpError(400, (e as Error).message); }
   });
   // The code from Claude's page, straight to the waiting sign-in (accounts.ts submitCode): stored nowhere, logged nowhere.

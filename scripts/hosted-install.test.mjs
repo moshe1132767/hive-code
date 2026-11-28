@@ -19,13 +19,15 @@ const arb = (l) => JSON.parse(readFileSync(join(dir, `../packages/app/lib/l10n/a
 test('--help lists the hosted options', () => {
   const r = spawnSync('bash', [script, '--help'], { encoding: 'utf8' });
   for (const f of ['--address funnel|tunnel|domain|local|proxy', '--listen ADDR', '--trusted-proxy CIDR', '--hosted', '--claude-login terminal|app',
-    '--git github|local', '--no-outside-check', '--prepare-only']) assert.ok(r.stdout.includes(f), f);
+    '--git github|local', '--no-outside-check', '--prepare-only', '--spare']) assert.ok(r.stdout.includes(f), f);
 });
 
 test('a bad hosted option is refused before anything runs', () => {
   const home = mkdtempSync(join(tmpdir(), 'install-hosted-'));
   try {
-    for (const args of [['--claude-login', 'web'], ['--git', 'svn'], ['--listen', 'example.com'], ['--trusted-proxy', '10.0.0.1'], ['--trusted-proxy', 'x/32']]) {
+    // A spare (a room made ahead of its owner) is hosted, and its description comes with `company claim`, never --seed.
+    for (const args of [['--claude-login', 'web'], ['--git', 'svn'], ['--listen', 'example.com'], ['--trusted-proxy', '10.0.0.1'], ['--trusted-proxy', 'x/32'],
+      ['--spare'], ['--hosted', '--spare', '--seed', 'ABCD-EFGH-JKMN']]) {
       const r = spawnSync('bash', [script, ...args], { encoding: 'utf8', env: { ...process.env, HOME: home } });
       assert.equal(r.status, 2, `${args.join(' ')}: ${r.stderr}`);
     }
