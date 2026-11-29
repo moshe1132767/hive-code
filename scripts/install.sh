@@ -1018,15 +1018,15 @@ curl -fsS "http://$web_local:$WEB_PORT/hq/health" >/dev/null 2>&1 || die "Caddy 
 done_ "hq רץ (${units[*]})"
 # The browser answers as a worker's gateway asks it: an MCP initialize at the address in $bstate/mcp.json.
 mcp_init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"install","version":"1"}}}'
-# Up to a minute: on a busy server (updates, other rooms installing) Chromium and the MCP take longer than 15 s to start.
-for _ in $(seq 120); do
+# Both halves, in the same wait: the MCP answers about 1.5 s after start but Chromium's CDP only some seconds later, and
+# more on a busy server (updates, other rooms installing), so a single CDP check right after the MCP failed there.
+browser_up() {
   curl -fsS -o /dev/null -X POST "http://127.0.0.1:$PLAYWRIGHT_MCP_PORT/mcp" -H 'content-type: application/json' \
-    -H 'accept: application/json, text/event-stream' -d "$mcp_init" 2>/dev/null && break; sleep 0.5
-done
-curl -fsS -o /dev/null -X POST "http://127.0.0.1:$PLAYWRIGHT_MCP_PORT/mcp" -H 'content-type: application/json' \
-  -H 'accept: application/json, text/event-stream' -d "$mcp_init" 2>/dev/null \
-  && curl -fsS "http://127.0.0.1:$CDP_PORT/json/version" >/dev/null 2>&1 \
-  || die "הדפדפן לא עונה." "journalctl --user -u agent-company-chrome -u agent-company-playwright -n 30"
+    -H 'accept: application/json, text/event-stream' -d "$mcp_init" 2>/dev/null \
+    && curl -fsS "http://127.0.0.1:$CDP_PORT/json/version" >/dev/null 2>&1
+}
+for _ in $(seq 120); do browser_up && break; sleep 0.5; done
+browser_up || die "הדפדפן לא עונה." "journalctl --user -u agent-company-chrome -u agent-company-playwright -n 30"
 done_ "הדפדפן עונה (CDP על $CDP_PORT, Playwright MCP על $PLAYWRIGHT_MCP_PORT)"
 
 # A hosted company: the owner accepted the hosted text on the website before its button (the same words, the same version),
