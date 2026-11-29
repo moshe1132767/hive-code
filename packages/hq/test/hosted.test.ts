@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeEnv, ORG_YAML, until } from './helpers.ts';
 import { cliProfile, openExpect, type LoginProcess, type Profile } from '../src/accounts.ts';
-import { CONSENT_VERSION, HOSTED_CONSENT_VERSION, consentVersion } from '../src/onboarding.ts';
+import { CONSENT_VERSION, HOSTED_CONSENT_VERSION, consentVersion, setupMayRun, welcomeLine } from '../src/onboarding.ts';
 import { pairPage } from '../src/pairing.ts';
 import { getIdentity } from '../src/org.ts';
 import { memPsiSome10 } from '../src/proc.ts';
@@ -53,8 +53,8 @@ function filesContaining(dir: string, needle: string): string[] {
   return hits;
 }
 
-async function hostedEnv(f = fakes()) {
-  const env = await makeEnv({ noStart: true, org: `${ORG_YAML}\nsetup: pending\n`,
+async function hostedEnv(f = fakes(), o: { setUp?: boolean } = {}) {
+  const env = await makeEnv({ noStart: true, org: o.setUp ? ORG_YAML : `${ORG_YAML}\nsetup: pending\n`,
     cfg: { hosted: true, claudeHome: mkdtempSync(join(tmpdir(), 'claude-home-')), accounts: HOSTED_ACCOUNTS },
     deps: { accounts: f.deps, setupCommand: async (_file: string, args: string[]) => args[1] === 'user' ? 'owner' : '[]' } });
   await env.hq.start({ listen: true, timers: false });
@@ -225,4 +225,41 @@ esac
   assert.deepEqual(await cliProfile(join(d, 'signed-in'), bin), { email: 'dana@example.com', accountUuid: null, org: 'auth status --json', plan: 'max' });
   await assert.rejects(cliProfile(join(d, 'other'), bin), /לא מחובר/);
   await assert.rejects(cliProfile(join(d, 'other'), join(d, 'missing')));
+});
+
+test('hosted: set up from the website\'s draft (quick-setup.mjs), nothing runs before Claude; then one line from the manager, once', async () => {
+  const env = await hostedEnv(fakes(), { setUp: true });
+  try {
+    // The app still shows "Connect Claude" (hosted, not started), and no worker may start on nobody's Claude.
+    const setup = (await env.call('/api/setup')).value;
+    assert.deepEqual([setup.pending, setup.started, setup.hosted], [false, false, true]);
+    assert.equal(setupMayRun(env.hq.store, env.cfg.companyDir, true), false);
+    assert.equal(setupMayRun(env.hq.store, env.cfg.companyDir), true, 'a company of its own server runs as before');
+    assert.deepEqual(env.hq.scheduler.wakeNewLeads(), []);
+    await env.call('/api/consent', { accepted: true, version: HOSTED_CONSENT_VERSION, language: 'he' });
+    assert.equal((await env.call('/api/setup/start', {})).status, 409, 'not before Claude');
+    assert.equal(env.hq.mailbox.get('first-company-welcome'), undefined);
+
+    const login = (await env.call('/api/accounts/claude/login', {})).value;
+    assert.match(login.url, /^https:\/\/claude\.com\//);
+    await env.call('/api/accounts/claude/login/code', { code: 'dana-code-7f3c9e1b' });
+    await until(() => env.hq.accounts.get('claude')!.health === 'ok', 2000, 'verified');
+    assert.deepEqual((await env.call('/api/setup/start', {})).value, { started: true, manager: 'yoav' });
+    assert.equal((await env.call('/api/setup')).value.started, true);
+    assert.equal(setupMayRun(env.hq.store, env.cfg.companyDir, true), true);
+    const hello = env.hq.mailbox.get('first-company-welcome')!;
+    // This contract has no owner_language (English by default); quick-setup.mjs keeps the website's, from seed-apply.
+    assert.deepEqual([hello.from_identity, hello.to_identity, hello.body], ['yoav', 'owner', 'Your company is ready. Tell me what to start with.']);
+    // No setup conversation: nothing went to the manager, and a second start sends nothing again.
+    assert.equal(env.hq.mailbox.get('first-company-setup'), undefined);
+    await env.call('/api/setup/start', {});
+    assert.equal((env.hq.store.db.prepare("SELECT COUNT(*) AS n FROM messages WHERE id LIKE 'first-company-%'").get() as { n: number }).n, 1);
+    // Hosted leads wake on their first message, with no "I am up" line to the owner.
+    assert.deepEqual(env.hq.scheduler.wakeNewLeads(), []);
+  } finally { await env.cleanup(); }
+});
+
+test('the welcome line: in the owner\'s language, by the owner\'s gender', () => {
+  assert.equal(welcomeLine('he', 'female'), 'החברה שלך מוכנה. תכתבי לי במה להתחיל.');
+  assert.equal(welcomeLine('en', 'male'), 'Your company is ready. Tell me what to start with.');
 });

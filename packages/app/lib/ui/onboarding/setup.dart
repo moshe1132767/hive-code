@@ -11,6 +11,11 @@ import '../common.dart';
 import '../chat/chat_screen.dart';
 import 'claude_connect.dart';
 
+/// The first launch: a company still being set up, or a hosted one set up from the website's draft whose owner has not
+/// connected Claude yet (hq's /api/setup: `started` comes with the app's start, after Claude).
+bool firstLaunch(Map<String, dynamic>? setup) =>
+    setup != null && setup['started'] != true && (setup['pending'] == true || setup['hosted'] == true);
+
 /// Wraps the existing navigation. Pairing an existing company never enters setup.
 class SetupGate extends StatefulWidget {
   const SetupGate({super.key, required this.child, this.client});
@@ -38,7 +43,7 @@ class _SetupGateState extends State<SetupGate> {
         // Established companies can keep cached conversations while a server is unavailable.
         if (knownCompany && mounted) setState(() => loading = false);
         initial = await client!.request('/api/setup');
-        await prefs.setBool(completeKey, initial?['pending'] != true || initial?['started'] == true);
+        await prefs.setBool(completeKey, !firstLaunch(initial));
       }
     } on ProductFailure catch (e) {
       // Compatibility with a server from before setup. A failed connection is never a successful setup.
@@ -56,7 +61,7 @@ class _SetupGateState extends State<SetupGate> {
       Text(failed ? l.setupError : l.setupLoading),
       if (failed) TextButton(onPressed: load, child: Text(l.retry)),
     ]))))); }
-    if (client != null && initial?['pending'] == true && initial?['started'] != true) {
+    if (client != null && firstLaunch(initial)) {
       return SetupScreen(client: client!, initial: initial!, onDone: () => setState(() => initial = null));
     }
     return widget.child;
@@ -140,6 +145,8 @@ class _SetupScreenState extends State<SetupScreen> {
       if (service == 'claude' && v['managed'] == true) account = v['account'] as String?;
     } catch (_) { /* retry remains available */ }
     if (mounted) setState(() { checks[service] = connected; checking.remove(service); if (service == 'claude') claudeAccount = account; });
+    // A hosted company is already set up from the website's draft: once Claude is connected, straight in, no more taps.
+    if (mounted && hosted && localGit && step == 1 && checks.values.every((v) => v == true)) await start();
   }
   Future<void> loadRepos() async {
     if (busy) return;
@@ -172,7 +179,10 @@ class _SetupScreenState extends State<SetupScreen> {
     await widget.client.request('/api/setup/start', {});
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(draftKey);
-    if (mounted) setState(() => step = 3);
+    if (!mounted) return;
+    // Hosted: the company is ready, and the manager's one line waits in it. No "first task" screen in between.
+    if (hosted && localGit) { widget.onDone(); return; }
+    setState(() => step = 3);
   });
   @override
   Widget build(BuildContext context) {

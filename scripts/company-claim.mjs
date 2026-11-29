@@ -5,10 +5,13 @@
 // 1. The owner's consent from the website goes into hq as the app's own would: the hosted text and version, which the
 //    website showed him before its button (scripts/hosted-consent.mjs). install.json keeps his language for a repair run.
 // 2. The website's description, the way install.sh step 5 applies it (scripts/seed-apply.mjs --existing).
-// 3. hq reads the contract again (POST /api/contract/reload), so the manager's name from the website shows at once, and
-//    starts Claude's sign-in in the background, so the app's "Connect Claude" opens Claude's page in the tap itself.
-// The last line is one JSON object for the controller: {ok, seed}. `seed` is seed-apply's exit code: 0 applied, 10 already
-// there; any other code leaves the company without the description, and the manager then asks the usual questions.
+// 3. The whole company from the website's draft (scripts/quick-setup.mjs): teams, leads, charters and one commit, so the
+//    owner only connects Claude and is in, with no setup conversation.
+// 4. hq reads the contract again (POST /api/contract/reload), and starts Claude's sign-in in the background, so the
+//    app's "Connect Claude" opens Claude's page in the tap itself.
+// The last line is one JSON object for the controller: {ok, seed, quick}. `seed` is seed-apply's exit code: 0 applied,
+// 10 already there; `quick` is quick-setup's: 0 set up, 10 already. Any other code leaves the company pending, and the
+// manager then sets it up in the setup conversation, as before.
 // Running it again is safe: a consent already there is not asked again, a description already there stays.
 // The admin token stays in this room and is never printed.
 import { spawnSync } from 'node:child_process';
@@ -69,22 +72,33 @@ async function main() {
 
   const setup = await hq('GET', '/api/setup');
   if (!setup.hosted) out({ ok: false, error: 'not a hosted company' }, 1);
-  if (!setup.pending || setup.started) out({ ok: false, error: 'the company is already set up' }, 1);
+  if (setup.started) out({ ok: false, error: 'the company is already set up' }, 1);
   if (!setup.consent) await hq('POST', '/api/consent', { accepted: true, version: setup.version, language: a.language });
   remember(a.language);
 
-  const company = resolveCompanyHome({ stateRoot: state });
-  const r = spawnSync(process.execPath, [join(here, 'seed-apply.mjs'), '--company', company, '--code', code,
-    ...(url ? ['--url', url] : []), '--cache', join(conf, 'seed.json'), '--existing'], { encoding: 'utf8', timeout: 60_000 });
-  const seed = r.status ?? -1;
-  const note = (seed === 0 ? r.stdout : r.stderr || r.stdout || '').trim().split('\n').pop()?.slice(0, 200) ?? '';
+  // A second run, after a first one that set the company up: only what follows (hq reads the contract, Claude's sign-in).
+  let seed = 10, quick = 10, note = '';
+  if (setup.pending) {
+    const company = resolveCompanyHome({ stateRoot: state });
+    const cache = join(conf, 'seed.json');
+    const r = spawnSync(process.execPath, [join(here, 'seed-apply.mjs'), '--company', company, '--code', code,
+      ...(url ? ['--url', url] : []), '--cache', cache, '--existing'], { encoding: 'utf8', timeout: 60_000 });
+    seed = r.status ?? -1;
+    note = (seed === 0 ? r.stdout : r.stderr || r.stdout || '').trim().split('\n').pop()?.slice(0, 200) ?? '';
+    // 3. The whole company from the website's draft (scripts/quick-setup.mjs): no setup conversation after Claude.
+    if (seed === 0 || seed === 10) {
+      const q = spawnSync(process.execPath, [join(here, 'quick-setup.mjs'), '--company', company, '--cache', cache], { encoding: 'utf8', timeout: 120_000 });
+      quick = q.status ?? -1;
+      note = (quick === 0 ? q.stdout : q.stderr || q.stdout || '').trim().split('\n').pop()?.slice(0, 200) ?? note;
+    } else quick = 5;
+  }
   await hq('POST', '/api/contract/reload', {});
   // Claude's sign-in, started now and not waited for: the app's "Connect Claude" has its link the moment it shows.
   const claude = await hq('POST', '/api/setup/check', { service: 'claude' }).catch(() => null);
   if (claude?.managed && !claude.connected && claude.account) {
     await hq('POST', `/api/accounts/${encodeURIComponent(claude.account)}/login`, { background: true }).catch(() => null);
   }
-  out({ ok: true, seed, note });
+  out({ ok: true, seed, quick, note });
 }
 
 main().catch((e) => out({ ok: false, error: String(e?.message ?? e).slice(0, 300) }, 1));

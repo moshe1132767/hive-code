@@ -94,6 +94,23 @@ void main() {
     expect(api.starts, 1); expect(find.text('Open conversation'), findsOneWidget);
     expect(api.calls.any((c) => c.contains('/api/setup/repos') || c.contains('/api/setup/projects')), isFalse);
   });
+  testWidgets('hosted, set up from the website: Claude connected, straight into the company, no first-task screen', (tester) async {
+    final api = SetupApi(); addTearDown(api.client.close);
+    var done = 0;
+    await productApp(tester, home: SetupScreen(client: api.client,
+      initial: {...initial, 'pending': false, 'consent': true, 'hosted': true, 'git_mode': 'local', 'version': 'hosted-2026-11-28'}, onDone: () => done++));
+    await tester.pumpAndSettle();
+    expect(api.starts, 1);
+    expect(done, 1);
+    expect(find.text('Open conversation'), findsNothing);
+  });
+  test('first launch: a company being set up, or a hosted one whose owner has not started; never one already started', () {
+    expect(firstLaunch({'pending': true}), isTrue);
+    expect(firstLaunch({'pending': false, 'hosted': true}), isTrue);
+    expect(firstLaunch({'pending': false, 'hosted': true, 'started': true}), isFalse);
+    expect(firstLaunch({'pending': false}), isFalse);
+    expect(firstLaunch(null), isFalse);
+  });
   testWidgets('pairing existing company reaches its content without setup', (tester) async {
     final api = SetupApi(); addTearDown(api.client.close);
     await productApp(tester, home: SetupGate(client: api.client, child: const Scaffold(body: Text('Existing company'))));

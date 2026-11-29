@@ -271,7 +271,7 @@ export class ShiftManager extends EventEmitter<ShiftEvents> {
   }
 
   private async requestUnlocked(identity: string, opts: RequestOpts): Promise<ShiftRow> {
-    if (!setupMayRun(this.store, this.cfg.companyDir)) throw new ShiftBusyError('Setup needs acknowledgement and project selection');
+    if (!setupMayRun(this.store, this.cfg.companyDir, this.cfg.hosted)) throw new ShiftBusyError('Setup needs acknowledgement and project selection');
     if (this.suspendStarts) throw new ShiftBusyError('החלפת מצב מתבצעת');
     if (this.cfg.codexLean && !['message', 'manual', 'resurrect'].includes(opts.reason)) {
       throw new Error('מצב Codex רזה: עובד מתעורר רק מפנייה ישירה של הבעלים');

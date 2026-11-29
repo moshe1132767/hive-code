@@ -37,7 +37,8 @@ async function room({ setup = {} } = {}) {
   const hq = await serve((req, res, body) => {
     assert.equal(req.headers.authorization, 'Bearer admin-token-1');
     calls.push(`${req.method} ${req.url}${body ? ` ${body}` : ''}`);
-    if (req.url === '/api/setup') return json(res, 200, s);
+    // As hq answers: pending while org.yaml says so (the quick setup ends it), unless a test says otherwise.
+    if (req.url === '/api/setup') return json(res, 200, { ...s, pending: 'pending' in setup ? setup.pending : parse(readFileSync(join(company, 'company/org.yaml'), 'utf8')).setup === 'pending' });
     if (req.url === '/api/consent') { s.consent = true; return json(res, 200, { consent: true }); }
     if (req.url === '/api/contract/reload') return json(res, 200, { reloaded: true });
     if (req.url === '/api/setup/check') return json(res, 200, { service: 'claude', connected: false, account: 'claude', managed: true });
@@ -69,11 +70,15 @@ test('claim: the consent in his language, the description, then hq reads the con
     const at = (p) => r.calls.findIndex((c) => c.startsWith(p));
     assert.ok(at('POST /api/consent') < at('POST /api/contract/reload'), 'the reload comes after the description');
     assert.equal(r.calls.at(-1), 'POST /api/accounts/claude/login {"background":true}', 'then Claude\'s sign-in starts');
+    // The whole company from the draft: no `setup: pending`, the team and its lead, and the description gone.
+    assert.equal(out.last.quick, 0, out.last.note);
     const org = parse(readFileSync(join(r.company, 'company/org.yaml'), 'utf8'));
-    assert.equal(org.setup, 'pending');
-    assert.equal(org.setup_brief, 'brief.txt');
+    assert.equal(org.setup, undefined);
+    assert.equal(org.setup_brief, undefined);
     assert.equal(org.identities.find((i) => i.id === org.manager).name, 'נועם');
-    assert.ok(existsSync(join(r.company, 'company/brief.txt')));
+    assert.equal(org.teams.find((t) => t.id === 'social').lead, 'social-lead');
+    assert.equal(org.owner_name, 'בעלת החברה');
+    assert.ok(!existsSync(join(r.company, 'company/brief.txt')));
     const record = JSON.parse(readFileSync(join(r.home, '.config/agent-company/install.json'), 'utf8'));
     assert.equal(record.consent_language, 'he');
     assert.ok(record.claimed_at);
@@ -81,6 +86,7 @@ test('claim: the consent in his language, the description, then hq reads the con
     const again = await r.run(['--seed', 'ABCDEFGHJKMN', '--seed-url', `http://127.0.0.1:${site.port}/api/seed`, '--language', 'he']);
     assert.equal(again.last.ok, true);
     assert.equal(again.last.seed, 10);
+    assert.equal(again.last.quick, 10);
     assert.equal(r.calls.filter((c) => c.startsWith('POST /api/consent')).length, 1);
   } finally { await r.close(); await site.close(); }
 });
@@ -103,7 +109,7 @@ test('claim: a website that does not answer still records the consent and says s
 });
 
 test('claim: a company already set up, or not hosted, is left alone', async () => {
-  for (const setup of [{ started: true }, { pending: false }, { hosted: false }]) {
+  for (const setup of [{ started: true }, { hosted: false }]) {
     const r = await room({ setup });
     try {
       const out = await r.run(['--seed', 'ABCDEFGHJKMN', '--language', 'en']);
@@ -112,4 +118,15 @@ test('claim: a company already set up, or not hosted, is left alone', async () =
       assert.deepEqual(r.calls, ['GET /api/setup']);
     } finally { await r.close(); }
   }
+});
+
+test('claim: a company the quick setup already set up, whose owner has not come yet, only gets the reload and the sign-in', async () => {
+  const r = await room({ setup: { pending: false, consent: true } });
+  try {
+    const out = await r.run(['--seed', 'ABCDEFGHJKMN', '--language', 'he']);
+    assert.equal(out.status, 0, out.stderr);
+    assert.deepEqual([out.last.ok, out.last.seed, out.last.quick], [true, 10, 10]);
+    assert.deepEqual(r.calls.map((c) => c.split(' ').slice(0, 2).join(' ')),
+      ['GET /api/setup', 'POST /api/contract/reload', 'POST /api/setup/check', 'POST /api/accounts/claude/login']);
+  } finally { await r.close(); }
 });

@@ -11,6 +11,7 @@ import type { Caller } from './auth.ts';
 import { AuthError } from './auth.ts';
 import { sufficientUntil } from './usage.ts';
 import { COMPANY_REPO, LOCAL_OWNER, WORKSPACE } from './forge.ts';
+import { OWNER } from '@company/shared';
 
 /** A company with no GitHub (git.mode local, forge.ts): no GitHub check, no repo picker; its repos are the forge's. */
 const localGit = (hq: Hq) => hq.cfg.git.mode === 'local';
@@ -38,8 +39,18 @@ export function setupPending(companyDir: string): boolean {
 export function hasConsent(store: Store): boolean {
   return !!store.db.prepare('SELECT 1 FROM consents WHERE version IN (?, ?) LIMIT 1').get(CONSENT_VERSION, HOSTED_CONSENT_VERSION);
 }
-export function setupMayRun(store: Store, dir: string): boolean {
+export function setupMayRun(store: Store, dir: string, hosted = false): boolean {
+  // A hosted company is set up from the website's draft before its owner signs in (scripts/quick-setup.mjs): nothing
+  // runs until the owner connected Claude and the app said start, or every worker would start on nobody's Claude.
+  if (hosted && store.getMeta('setup.started') !== '1') return false;
   return !setupPending(dir) || (hasConsent(store) && store.getMeta('setup.started') === '1');
+}
+
+/** The one line a hosted owner reads after "Connect Claude", from the manager, in the owner's language: no questions,
+ *  no explanations (his words, 29/11/2026: «לא צריך לספר ללקוחות סיפורי סבתא»). */
+export function welcomeLine(language: string, ownerGender: string): string {
+  if (language === 'he') return ownerGender === 'female' ? 'החברה שלך מוכנה. תכתבי לי במה להתחיל.' : 'החברה שלך מוכנה. תכתוב לי במה להתחיל.';
+  return 'Your company is ready. Tell me what to start with.';
 }
 
 // Only named commands with fixed arguments. Tests inject a runner; no login opens in the daemon.
@@ -151,9 +162,11 @@ export function onboardingRoutes(hq: Hq, route: Route): void {
   // `company claim` (scripts/company-claim.mjs): a hosted room made ahead of its owner (install.sh --spare) gets the
   // website's description in org.yaml while hq runs. hq reads the contract again, as at a start, so the manager's name
   // from the website shows at once, with no restart. Only hq's own admin token (the room itself), never a device.
-  route('POST', '/api/contract/reload', ({ caller }) => {
+  route('POST', '/api/contract/reload', async ({ caller }) => {
     if (caller.kind !== 'admin') throw new AuthError(403, 'admin only');
     hq.reloadContract();
+    // The quick setup's commit goes up to local/company now, as at a restart (forge.ts ensureCompany).
+    await hq.forge.ensure().catch((e) => hq.store.emit('forge.sync_failed', null, { error: String((e as Error).message).slice(0, 300) }));
     return { reloaded: true };
   });
   route('POST', '/api/setup/check', async ({ body }) => {
@@ -184,7 +197,19 @@ export function onboardingRoutes(hq: Hq, route: Route): void {
     return { selected: unique };
   });
   route('POST', '/api/setup/start', async () => {
-    if (!setupPending(hq.cfg.companyDir)) return { started: true, manager: hq.cfg.managerId };
+    if (!setupPending(hq.cfg.companyDir)) {
+      // A hosted company set up from the website's draft (company claim → quick-setup.mjs): the owner only connected
+      // Claude. The workers may run from now on, and the manager says one line. Nothing else: no setup conversation.
+      if (hq.cfg.hosted && hq.store.getMeta('setup.started') !== '1') {
+        if (!hasConsent(hq.store)) throw new AuthError(403, 'consent required');
+        const ready = await Promise.all(services(hq).map(service => serviceReady(hq, service)));
+        if (ready.some(v => !v)) throw new AuthError(409, 'connections required');
+        hq.store.setMeta('setup.started', '1');
+        const names = hq.mailbox.names;
+        hq.mailbox.tell({ msg_id: 'first-company-welcome', from: hq.cfg.managerId, to: OWNER, body: welcomeLine(names.language, names.owner.gender) });
+      }
+      return { started: true, manager: hq.cfg.managerId };
+    }
     // A local company picks nothing: its workspace is the project of every team that needs a repository.
     if (localGit(hq) && hasConsent(hq.store) && !JSON.parse(hq.store.getMeta('setup.selected') || '[]').length) {
       await hq.forge.ensure();

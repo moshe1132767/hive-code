@@ -1418,7 +1418,9 @@ export class Scheduler {
    * per identity, so a restart or a second call never sends it again. Returns the leads it woke.
    */
   wakeNewLeads(): string[] {
-    if (!setupMayRun(this.store, this.cfg.companyDir)) return [];
+    if (!setupMayRun(this.store, this.cfg.companyDir, this.cfg.hosted)) return [];
+    // A hosted company's leads wake on their first message: no "I am up" line to an owner who wants only the company.
+    if (this.cfg.hosted) return [];
     if (this.cfg.codexLean) return [];
     const rows = this.store.db.prepare(`SELECT id, name, title FROM identities i WHERE lifecycle = 'lead' AND active = 1
       AND NOT EXISTS (SELECT 1 FROM shifts s WHERE s.identity = i.id)`).all() as { id: string; name: string; title: string }[];
@@ -1438,7 +1440,7 @@ export class Scheduler {
   }
 
   async sweep(): Promise<void> {
-    if (!setupMayRun(this.store, this.cfg.companyDir)) { this.store.setMeta('last_sweep_at', String(this.store.now())); return; }
+    if (!setupMayRun(this.store, this.cfg.companyDir, this.cfg.hosted)) { this.store.setMeta('last_sweep_at', String(this.store.now())); return; }
     if (this.cfg.codexLean) { this.store.setMeta('last_sweep_at', String(this.store.now())); return; }
     const now = this.store.now();
     this.escalateAsks();
