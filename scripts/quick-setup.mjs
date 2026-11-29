@@ -153,7 +153,7 @@ export function plan({ orgText, bundle, managerMd, companyMd, directivesMd, proj
     `## ${host} (the main server)`, '',
     `As of ${date}.`, '',
     `- **Hardware:** ${disk.cpus} cores, ${disk.memGb} GB memory, ${disk.freeGb} GB free disk.`,
-    '- **What it is:** the company\'s own room on Hive Code\'s hosting server. The owner reaches the company only through the app.',
+    '- **What it is:** the company\'s own room on Full29\'s hosting server. The owner reaches the company only through the app.',
     '- **Capacity:** about 2.5 GB memory in all, so one heavy job at a time.',
     '- **Services:** `agent-company-hq` and `company-shift@` (systemd user).',
     '- **Incidents:** none yet.', '',
