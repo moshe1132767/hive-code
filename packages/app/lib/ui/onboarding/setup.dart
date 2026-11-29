@@ -213,13 +213,14 @@ class _SetupScreenState extends State<SetupScreen> {
         Padding(padding: const EdgeInsets.fromLTRB(24, 12, 24, 0), child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Row(children: [
             if (step > 0 && step < 3) IconButton(tooltip: l.back, onPressed: busy ? null : () { setState(() => step--); saveDraft(); }, icon: Ic(backIcon(context))),
-            Expanded(child: Text(l.setupStep(step + 1), style: T.small.copyWith(color: p.text2))),
+            // A hosted company has only "Connect Claude" left here, not four steps: no counter (his answer, 29/11/2026).
+            Expanded(child: hosted ? const SizedBox.shrink() : Text(l.setupStep(step + 1), style: T.small.copyWith(color: p.text2))),
             TextButton(onPressed: () {
               final prefs = StoreScope.of(context).preferences;
               prefs.setLanguage(prefs.language == 'en' ? 'he' : 'en');
             }, child: Text(Localizations.localeOf(context).languageCode == 'en' ? l.hebrewLanguage : l.englishLanguage)),
           ]),
-          Semantics(label: l.setupStep(step + 1), child: Row(children: [for (var i = 0; i < 4; i++) Expanded(child: Container(margin: EdgeInsetsDirectional.only(end: i < 3 ? 6 : 0), height: 3, color: i <= step ? p.text : p.line))])),
+          if (!hosted) Semantics(label: l.setupStep(step + 1), child: Row(children: [for (var i = 0; i < 4; i++) Expanded(child: Container(margin: EdgeInsetsDirectional.only(end: i < 3 ? 6 : 0), height: 3, color: i <= step ? p.text : p.line))])),
         ])),
         Expanded(child: ListView(padding: const EdgeInsets.all(24), children: [
           Text(titles[step], style: T.bar.copyWith(color: p.text)),

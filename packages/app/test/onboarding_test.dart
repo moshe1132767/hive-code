@@ -104,6 +104,19 @@ void main() {
     expect(done, 1);
     expect(find.text('Open conversation'), findsNothing);
   });
+  testWidgets('hosted: no step counter while Claude is not connected yet; a company of its own server keeps it', (tester) async {
+    final api = SetupApi()..failClaude = true; addTearDown(api.client.close);
+    await productApp(tester, home: SetupScreen(client: api.client,
+      initial: {...initial, 'pending': false, 'consent': true, 'hosted': true, 'git_mode': 'local', 'version': 'hosted-2026-11-28'}, onDone: () {}));
+    await tester.pumpAndSettle();
+    expect(find.text('Step 2 of 4'), findsNothing);
+    expect(find.bySemanticsLabel('Step 2 of 4'), findsNothing);
+    expect(api.starts, 0);
+    final own = SetupApi()..failClaude = true; addTearDown(own.client.close);
+    await productApp(tester, home: SetupScreen(client: own.client, initial: {...initial, 'consent': true, 'git_mode': 'local'}, onDone: () {}));
+    await tester.pumpAndSettle();
+    expect(find.text('Step 2 of 4'), findsOneWidget);
+  });
   test('first launch: a company being set up, or a hosted one whose owner has not started; never one already started', () {
     expect(firstLaunch({'pending': true}), isTrue);
     expect(firstLaunch({'pending': false, 'hosted': true}), isTrue);

@@ -1018,7 +1018,8 @@ curl -fsS "http://$web_local:$WEB_PORT/hq/health" >/dev/null 2>&1 || die "Caddy 
 done_ "hq רץ (${units[*]})"
 # The browser answers as a worker's gateway asks it: an MCP initialize at the address in $bstate/mcp.json.
 mcp_init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"install","version":"1"}}}'
-for _ in $(seq 30); do
+# Up to a minute: on a busy server (updates, other rooms installing) Chromium and the MCP take longer than 15 s to start.
+for _ in $(seq 120); do
   curl -fsS -o /dev/null -X POST "http://127.0.0.1:$PLAYWRIGHT_MCP_PORT/mcp" -H 'content-type: application/json' \
     -H 'accept: application/json, text/event-stream' -d "$mcp_init" 2>/dev/null && break; sleep 0.5
 done
