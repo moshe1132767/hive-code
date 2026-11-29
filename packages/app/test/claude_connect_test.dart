@@ -19,7 +19,7 @@ void main() {
     final client = ProductClient(const Session('https://acme.hive.example/hq', 'device'), httpClient: MockClient((r) async => http.Response('{}', 200)));
     addTearDown(client.close);
     await productApp(tester, home: SetupScreen(client: client, initial: {...hostedInitial, 'consent': false}, onDone: () {}));
-    expect(find.text("Workers act inside your company's own space on Hive Code's server, with your Claude account."), findsOneWidget);
+    expect(find.text("Workers act inside your company's own space on Full29's server, with your Claude account."), findsOneWidget);
     expect(find.text("Run commands and read, change or delete files in your company's space"), findsOneWidget);
     expect(find.textContaining('GitHub'), findsNothing);
     expect(find.textContaining('your server'), findsNothing);

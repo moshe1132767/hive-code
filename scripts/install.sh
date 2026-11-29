@@ -21,7 +21,7 @@
 #   7. hq.config.json, linger, the units, hq up; a pairing code and its QR in the terminal
 #   8. scripts/verify-prod.mjs against the public address (it skips what this install does not have)
 #
-# A hosted company (one room per customer on Hive Code's server, made by the hosting controller with no terminal):
+# A hosted company (one room per customer on Full29's server, made by the hosting controller with no terminal):
 #   --address proxy --domain <host> [--listen ADDR] [--trusted-proxy CIDR]...   Caddy serves plain HTTP on LISTEN:7480 and the
 #       host's proxy terminates HTTPS for https://<host>; --hosted (the hosted consent text, a small room's capacity, consent
 #       recorded in hq), --claude-login app (the owner signs in to Claude from the app), --git local, --no-outside-check.
@@ -98,31 +98,31 @@ CONSENT_he
   esac
 }
 
-# The same for a hosted company (--hosted): its own space on Hive Code's server, with the owner's own Claude account.
+# The same for a hosted company (--hosted): its own space on Full29's server, with the owner's own Claude account.
 # Versioned copy shared with the app's ARB too (hostedConsent*, hostedTermsBody; scripts/install.test.mjs). The website shows
 # this text before its "start my company" button: scripts/hosted-consent.mjs prints it as JSON.
 consent_text_hosted() {
   case "$language" in
     en) cat <<'CONSENT_en'
 Full access and responsibility
-Workers act inside your company's own space on Hive Code's server, with your Claude account.
+Workers act inside your company's own space on Full29's server, with your Claude account.
 Run commands and read, change or delete files in your company's space
 Use your own Claude account. Token usage is higher than usual, and your plan limit may run out sooner
 New versions reach your users only after you approve them
 I understand that I'm responsible for everything workers do in my company's space and with my accounts.
 Terms of use
-MIT License. This software is provided as is, without warranty. Your company runs in its own space on Hive Code's server and uses your own Claude account. You are responsible for everything workers do there and with your accounts. Token usage is high and may exhaust your plan sooner.
+MIT License. This software is provided as is, without warranty. Your company runs in its own space on Full29's server and uses your own Claude account. You are responsible for everything workers do there and with your accounts. Token usage is high and may exhaust your plan sooner.
 CONSENT_en
       ;;
     he) cat <<'CONSENT_he'
 גישה מלאה ואחריות
-העובדים פועלים בתוך המרחב של החברה שלך בשרת של Hive Code, עם חשבון ה-Claude שלך.
+העובדים פועלים בתוך המרחב של החברה שלך בשרת של Full29, עם חשבון ה-Claude שלך.
 הרצת פקודות וקריאה, שינוי או מחיקה של קבצים במרחב של החברה
 שימוש בחשבון ה-Claude שלך. צריכת הטוקנים גבוהה מהרגיל, והמכסה עלולה להיגמר מהר יותר
 גרסה חדשה מגיעה למשתמשים רק אחרי אישור שלך
 ידוע לי שהאחריות לכל פעולה של העובדים במרחב של החברה שלי ובחשבונות שלי היא שלי.
 תנאי השימוש
-רישיון MIT. התוכנה מסופקת כמות שהיא, ללא אחריות. החברה רצה במרחב משלה בשרת של Hive Code, עם חשבון ה-Claude שלך. האחריות לכל פעולה של העובדים שם ובחשבונות שלך היא שלך. צריכת הטוקנים גבוהה ועלולה למצות את מכסת המנוי מהר מהרגיל.
+רישיון MIT. התוכנה מסופקת כמות שהיא, ללא אחריות. החברה רצה במרחב משלה בשרת של Full29, עם חשבון ה-Claude שלך. האחריות לכל פעולה של העובדים שם ובחשבונות שלך היא שלך. צריכת הטוקנים גבוהה ועלולה למצות את מכסת המנוי מהר מהרגיל.
 CONSENT_he
       ;;
   esac
