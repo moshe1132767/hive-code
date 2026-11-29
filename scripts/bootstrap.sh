@@ -114,12 +114,14 @@ main() {
   # A new server often runs its first automatic update right now: wait for the lock instead of failing.
   local apt=(apt-get -o DPkg::Lock::Timeout=600 -y -q)
   local libs; libs="$(browser_libs "$id" "$ver")"
-  local base=(git curl tar ca-certificates python3 poppler-utils ffmpeg) fonts=(fonts-liberation fonts-noto-color-emoji fonts-culmus)
+  # The Hebrew fonts are `culmus` on Ubuntu 24.04 and Debian 12 (there is no fonts-culmus there).
+  local base=(git curl tar ca-certificates python3 poppler-utils ffmpeg) fonts=(fonts-liberation fonts-noto-color-emoji culmus)
   # A copy of a prepared machine (a hosted room from its golden image) has every package already: no apt at all, so a
-  # new room is up in seconds and does not depend on the mirrors.
+  # new room is up in seconds and does not depend on the mirrors. Only what the install needs decides that: the fonts
+  # are optional, and one font apt could not find made every room run apt (it hung there when archive.ubuntu.com was down).
   local missing_pkgs=()
   # shellcheck disable=SC2086
-  for pk in "${base[@]}" $libs "${fonts[@]}"; do
+  for pk in "${base[@]}" $libs; do
     [ "$(dpkg-query -W -f='${Status}' "$pk" 2>/dev/null)" = 'install ok installed' ] || missing_pkgs+=("$pk")
   done
   if ((${#missing_pkgs[@]} == 0)); then done_ "החבילות כבר מותקנות"
@@ -132,7 +134,8 @@ main() {
       # shellcheck disable=SC2086
       "${apt[@]}" install $libs >/dev/null || die "התקנת ספריות הדפדפן נכשלה." "מריצים שוב את אותה פקודה."
     else say "$id $ver לא ברשימת הספריות של הדפדפן: אם חסר משהו, ההתקנה תדפיס פקודה אחת להריץ."; fi
-    "${apt[@]}" install "${fonts[@]}" >/dev/null 2>&1 || true
+    # One by one: a font missing from this release's archive does not keep the others out.
+    for f in "${fonts[@]}"; do "${apt[@]}" install "$f" >/dev/null 2>&1 || true; done
     done_ "git, curl, ספריות הדפדפן וגופנים (כולל עברית)"
   fi
 
